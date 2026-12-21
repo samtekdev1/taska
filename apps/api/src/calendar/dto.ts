@@ -11,7 +11,7 @@ import {
 } from "class-validator";
 
 export const CAL_CATEGORIES = [
-  "MEETING", "SALES", "KUNJUNGAN", "POC", "SURVEY", "PROJECT", "TASK",
+  "MEETING", "SALES", "KUNJUNGAN", "MAINTENANCE", "POC", "SURVEY", "PROJECT", "TASK",
   "FINANCE", "TAX", "PROCUREMENT", "OPERATIONAL", "OTHER",
 ] as const;
 export const CAL_STATUSES = ["NOT_STARTED", "IN_PROGRESS", "PENDING", "COMPLETED", "CANCELLED"] as const;
@@ -66,6 +66,27 @@ export class CalendarEventDto {
 
   @IsOptional() @IsString()
   completionNote?: string;
+
+  @IsOptional() @IsString()
+  location?: string | null;
+
+  @IsOptional() @IsString()
+  companyName?: string | null;
+
+  @IsOptional() @IsString()
+  contactPerson?: string | null;
+
+  @IsOptional() @IsBoolean()
+  notifyWhatsapp?: boolean;
+
+  @IsOptional() @Transform(upper) @IsIn(["GROUP", "PERSONAL", "BOTH"])
+  whatsappTargetType?: "GROUP" | "PERSONAL" | "BOTH";
+
+  @IsOptional() @IsString()
+  whatsappGroupJid?: string | null;
+
+  @IsOptional() @IsString()
+  whatsappPhone?: string | null;
 
   @IsOptional() @Type(() => Number) @IsInt()
   customerId?: number | null;

@@ -1,14 +1,19 @@
 import { Transform, Type } from "class-transformer";
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsIn,
   IsInt,
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
   MinLength,
+  ValidateIf,
 } from "class-validator";
 import { PageQuery } from "../common/dto/page-query.js";
 
@@ -57,14 +62,23 @@ export class ClientPoDto {
   @IsOptional() @IsString()
   docMode?: "SO" | "PO" | "BOTH";
 
-  @IsOptional() @IsInt()
-  customerId?: number;
+  @IsOptional()
+  @ValidateIf((o: any) => o.customerId != null && o.customerId !== "")
+  @IsInt()
+  customerId?: number | null;
+
+  @IsOptional() @IsString()
+  customer?: string;
 
   @IsOptional() @IsInt()
   supplierId?: number;
 
   @IsOptional() @IsInt()
   quotationId?: number;
+
+  /** Prospek asal SO. Kosong = diambil dari penawaran (bila ada). */
+  @IsOptional() @IsInt()
+  leadId?: number;
 
   @IsOptional() @IsNumber() @Min(0)
   amount?: number;
@@ -83,6 +97,33 @@ export class ClientPoDto {
 
   @IsOptional() @IsString()
   notes?: string;
+
+  @IsOptional() @IsInt()
+  projectId?: number;
+
+  @IsOptional() @IsString()
+  projectName?: string;
+
+  @IsOptional() @IsNumber()
+  ppn?: number;
+
+  @IsOptional() @IsString()
+  tipePpn?: string;
+
+  @IsOptional() @IsString()
+  ppnMode?: string;
+
+  @IsOptional() @IsNumber()
+  pph?: number;
+
+  @IsOptional() @IsString()
+  tipePph?: string;
+
+  @IsOptional() @IsString()
+  pphMode?: string;
+
+  @IsOptional() @IsNumber()
+  total?: number;
 }
 
 export class ClientPoDirectSettlementDto {
@@ -121,11 +162,19 @@ export class InvoiceOutDto {
   @IsOptional() @IsInt()
   projectId?: number;
 
-  @IsOptional() @IsInt()
-  customerId?: number;
+  @IsOptional()
+  @ValidateIf((o: any) => o.customerId != null && o.customerId !== "")
+  @IsInt()
+  customerId?: number | null;
+
+  @IsOptional() @IsString()
+  customer?: string;
 
   @IsOptional() @IsString()
   description?: string;
+
+  @IsOptional() @IsString()
+  paidAccountCode?: string;
 
   @IsOptional()
   @Transform(({ value }) => (typeof value === "string" ? value.toUpperCase().trim() : value))
@@ -182,6 +231,12 @@ export class InvoiceOutDto {
   @IsOptional() @IsInt()
   fileId?: number;
 
+  @IsOptional() @IsInt()
+  paidFileId?: number;
+
+  @IsOptional() @IsInt()
+  paymentFileId?: number;
+
   @IsOptional() @IsArray()
   items?: any[];
 
@@ -217,14 +272,59 @@ export class InvoiceOutDto {
 
   @IsOptional() @IsNumber()
   dpAmount?: number;
+
+  @IsOptional() @IsNumber()
+  dpApplied?: number;
+
+  @IsOptional() @IsNumber()
+  retentionPercent?: number;
+
+  @IsOptional() @IsNumber()
+  retentionAmount?: number;
+
+  @IsOptional() @IsBoolean()
+  isContinuation?: boolean;
+
+  @IsOptional() @IsInt()
+  parentInvoiceId?: number;
+
+  /** Mode PPN invoice: exclude | include | none (dulu terbuang karena tidak ada di DTO -> invoice pelunasan salah PPN). */
+  @IsOptional() @IsIn(["exclude", "include", "none"])
+  ppnMode?: "exclude" | "include" | "none";
+
+  @IsOptional() @IsString()
+  tipePpn?: string;
+
+  /** Proforma invoice: tidak dijurnal, tidak masuk piutang, tidak bisa dibayar. */
+  @IsOptional() @IsBoolean()
+  isProforma?: boolean;
+}
+
+/** Terbitkan invoice resmi dari proforma. */
+export class ConvertProformaDto {
+  @IsOptional() @IsString()
+  date?: string;
+
+  @IsOptional() @IsString()
+  dueDate?: string;
+
+  @IsOptional() @IsString()
+  number?: string;
+
+  /** Langsung kirim (SENT) atau simpan sebagai draft. Default SENT. */
+  @IsOptional() @IsBoolean()
+  send?: boolean;
 }
 
 export class InvoiceInDto {
   @IsOptional() @IsString()
   number?: string;
 
-  @IsInt()
-  supplierId!: number;
+  @IsOptional() @IsInt()
+  supplierId?: number;
+
+  @IsOptional() @IsString()
+  supplierName?: string;
 
   @IsOptional() @IsInt()
   supplierPoId?: number;
@@ -256,11 +356,46 @@ export class InvoiceInDto {
   @IsOptional()
   data?: any;
 
+  @IsOptional() @IsString()
+  notes?: string;
+
+  @IsOptional() @IsString()
+  category?: string;
+
+  @IsOptional() @IsString()
+  debitAccount?: string;
+
+  @IsOptional() @IsArray()
+  items?: any[];
+
   @IsOptional() @IsInt()
   fileId?: number;
 
   @IsOptional() @IsInt()
   transferFileId?: number;
+
+  /** File faktur pajak (e-Faktur) dari supplier. */
+  @IsOptional() @IsInt()
+  taxInvoiceFileId?: number;
+
+  /** Nomor seri faktur pajak (NSFP). */
+  @IsOptional() @IsString()
+  taxInvoiceNumber?: string;
+
+  @IsOptional() @IsBoolean()
+  paid?: boolean;
+
+  @IsOptional() @IsString()
+  paymentMethod?: string;
+
+  @IsOptional() @IsString()
+  paymentReference?: string;
+
+  @IsOptional() @IsString()
+  coaAccount?: string;
+
+  @IsOptional() @IsInt()
+  paymentFileId?: number;
 }
 
 export class PaymentDto {
@@ -275,6 +410,18 @@ export class PaymentDto {
 
   @IsOptional() @IsString()
   reference?: string;
+
+  @IsOptional() @IsString()
+  coaAccount?: string;
+
+  @IsOptional() @IsString()
+  accountCode?: string;
+
+  @IsOptional() @IsString()
+  paidAccountCode?: string;
+
+  @IsOptional() @IsNumber()
+  pph23Amount?: number;
 
   @IsOptional() @IsInt()
   fileId?: number;
@@ -308,6 +455,9 @@ export class ExpenseDto {
   @IsOptional() @IsInt()
   visitReportId?: number;
 
+  @IsOptional() @IsInt()
+  maintenanceReportId?: number;
+
   @IsOptional() @IsString()
   fundingSource?: string;
 
@@ -323,6 +473,9 @@ export class ExpenseDto {
   @IsOptional() @IsNumber()
   paidAmount?: number;
 
+  @IsOptional() @IsNumber() @Min(0)
+  adminFee?: number;
+
   @IsOptional() @IsString()
   receiptFileIds?: string;
 
@@ -334,6 +487,9 @@ export class ExpenseDto {
 
   @IsOptional() @IsInt()
   paidFileId?: number;
+
+  @IsOptional() @IsString()
+  paidAccountCode?: string;
 
   @IsOptional()
   @Transform(({ value }) => (typeof value === "string" ? value.toUpperCase().trim() : value))
@@ -357,4 +513,34 @@ export class ExpenseStatusDto {
 
   @IsOptional() @IsString()
   fundingSource?: string;
+
+  @IsOptional() @IsString()
+  paidAccountCode?: string;
+
+  @IsOptional() @IsNumber() @Min(0)
+  adminFee?: number;
+}
+
+export class BulkPayReimbursementDto {
+  @IsArray()
+  @ArrayMinSize(1, { message: "Pilih minimal 1 pengeluaran reimbursement" })
+  @ArrayMaxSize(100, { message: "Maksimal 100 pengeluaran dalam satu pembayaran" })
+  @Type(() => Number)
+  @IsInt({ each: true })
+  expenseIds!: number[];
+
+  @IsString()
+  paidAccountCode!: string;
+
+  @IsOptional() @IsString()
+  paymentMethod?: string;
+
+  @IsOptional() @Type(() => Number) @IsInt()
+  paidFileId?: number;
+
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(0)
+  adminFee?: number;
+
+  @IsOptional() @IsString() @MaxLength(500)
+  note?: string;
 }

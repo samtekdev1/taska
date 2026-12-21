@@ -6,11 +6,20 @@ import { NotificationsService } from "../notifications/notifications.service.js"
 import { paginate, type PageQuery } from "../common/dto/page-query.js";
 import { orderBy, pageSkip } from "../common/utils/query.js";
 import type { RequestUser } from "../common/decorators/current-user.decorator.js";
+import { can } from "../rbac/permissions.js";
+import { ProjectCostService } from "./project-cost.js";
+
+/** Harga jual, nilai kontrak, faktur & laba-rugi project: Finance / pimpinan (hak P di Proyek), bukan PM / tim lapangan. */
+const canSeeProjectMoney = (user: RequestUser) => can(user.role, "projects", "P");
 import type { Project } from "../generated/prisma/client.js";
-import { AssignDto, GenerateBastDto, MemberDto, ProjectDto, ProjectListQuery, ProjectStatusDto, RequirementDto, ReturnMaterialsDto } from "./dto.js";
+import { AssignDto, CreateProjectFromLeadDto, GenerateBastDto, MemberDto, ProjectDto, ProjectListQuery, ProjectStatusDto, RequirementDto, ReturnMaterialsDto } from "./dto.js";
 import { StockService } from "../stock/stock.service.js";
 import { UploadService } from "../upload/upload.service.js";
 import { renderPdf } from "../common/pdf.js";
+import { cleanName } from "../common/utils/names.js";
+import { toWibDateIso } from "../common/utils/wib.js";
+import { syncProjectPaymentStatus } from "./project-payment.js";
+import { computeProjectPnl } from "./project-pnl.js";
 
 const MANAGER_ROLES = ["PM", "ADMIN", "BOS", "SUPER_ADMIN"];
 const MEMBER_ROLES = ["PM", "SE", "TEKNISI", "SUPER_ADMIN"];
@@ -24,12 +33,13 @@ export class ProjectsService {
     private readonly reservations: ReservationsService,
     private readonly stock: StockService,
     private readonly upload: UploadService,
+    private readonly projectCost: ProjectCostService,
   ) {}
 
   private async access(project: Project, user: RequestUser, forWrite = false) {
     const allowed =
       MANAGER_ROLES.includes(user.role) ||
-      ["FINANCE", "SALES", "PROCUREMENT"].includes(user.role) ||
+      ["FINANCE", "SALES", "PROCUREMENT", "GUDANG", "TEKNISI", "SE"].includes(user.role) ||
       project.picId === user.id ||
       (await this.prisma.main.projectMember.findUnique({
         where: { projectId_userId: { projectId: project.id, userId: user.id } },
@@ -86,7 +96,26 @@ export class ProjectsService {
       }
     }
 
+    // SO milik prospek / penawaran proyek ini yang belum punya proyek -> otomatis terikat ke proyek ini
+    const soScope = [
+      ...(project.leadId ? [{ leadId: project.leadId }] : []),
+      ...(quotation ? [{ quotationId: quotation.id }] : []),
+    ];
+    let projectSoIds: number[] = [];
+    if (soScope.length) {
+      await this.prisma.main.clientPO
+        .updateMany({ where: { projectId: null, OR: soScope }, data: { projectId } })
+        .catch(() => {});
+      projectSoIds = (await this.prisma.main.clientPO.findMany({ where: { projectId }, select: { id: true } })).map((s) => s.id);
+    }
+
     const orConditions: any[] = [];
+    if (projectSoIds.length) {
+      orConditions.push({ clientPoId: { in: projectSoIds } });
+    }
+    if (project.leadId) {
+      orConditions.push({ description: { contains: `[lead:${project.leadId}]` } });
+    }
     if (quotation) {
       if (quotation.clientPOs?.length) {
         orConditions.push({ clientPoId: { in: quotation.clientPOs.map((p) => p.id) } });
@@ -125,41 +154,48 @@ export class ProjectsService {
 
   private async syncPayment(projectId: number): Promise<Project> {
     await this.linkProjectInvoices(projectId);
-
-    const invoices = await this.prisma.main.invoiceOut.findMany({
-      where: { projectId, status: { not: "BATAL" } },
-      select: { total: true, paidAmount: true, status: true },
-    });
-    const allPaid =
-      invoices.length > 0 &&
-      invoices.every(
-        (i) => (Number(i.paidAmount) >= Number(i.total) && Number(i.total) > 0) || i.status === "PAID",
-      );
-    const current = await this.prisma.main.project.findUniqueOrThrow({ where: { id: projectId } });
-    if ((allPaid ? "LUNAS" : "BELUM_LUNAS") === current.paymentStatus) return current;
-    return this.prisma.main.project.update({
-      where: { id: projectId },
-      data: { paymentStatus: allPaid ? "LUNAS" : "BELUM_LUNAS" },
-    });
+    // Dibandingkan dengan nilai kontrak: DP saja yang dibayar = Lunas sebagian, bukan Lunas.
+    await syncProjectPaymentStatus(this.prisma.main, projectId);
+    return this.prisma.main.project.findUniqueOrThrow({ where: { id: projectId } });
   }
 
-  /** Rerata progres task (PRD: PM memantau progres). Jika project SELESAI, selalu 100%. */
+  /**
+   * Hitung progres otomatis dari rasio tugas DONE terhadap tugas aktif
+   * (REJECTED dan BLOCKED dikecualikan). Progres 100% tidak mengubah status
+   * proyek menjadi SELESAI; proyek tanpa tugas aktif mempertahankan progres manual.
+   */
   async recomputeProgress(projectId: number): Promise<Project> {
     const current = await this.prisma.main.project.findUniqueOrThrow({ where: { id: projectId } });
     if (current.status === "SELESAI") {
-      if (current.progress === 100) return current;
-      return this.prisma.main.project.update({ where: { id: projectId }, data: { progress: 100 } });
+      if (current.progress !== 100) {
+        return this.prisma.main.project.update({ where: { id: projectId }, data: { progress: 100 } });
+      }
+      return current;
     }
-    const tasks = await this.prisma.main.task.findMany({ where: { projectId }, select: { progress: true } });
-    const progress = tasks.length
-      ? Math.round(tasks.reduce((s, t) => s + t.progress, 0) / tasks.length)
-      : current.progress;
-    if (current.progress === progress) return current;
-    return this.prisma.main.project.update({ where: { id: projectId }, data: { progress } });
+
+    const tasks = await this.prisma.main.task.findMany({
+      where: { projectId },
+      select: { status: true },
+    });
+    const countable = tasks.filter((t) => t.status !== "REJECTED" && t.status !== "BLOCKED");
+    if (countable.length === 0) {
+      return current;
+    }
+
+    const doneCount = countable.filter((t) => t.status === "DONE").length;
+    const nextProgress = Math.round((doneCount / countable.length) * 100);
+    if (nextProgress === current.progress) {
+      return current;
+    }
+
+    return this.prisma.main.project.update({
+      where: { id: projectId },
+      data: { progress: nextProgress },
+    });
   }
 
   async list(q: ProjectListQuery, user: RequestUser) {
-    const scope = ["SUPER_ADMIN", "ADMIN", "BOS", "FINANCE", "SALES", "PROCUREMENT"].includes(user.role)
+    const scope = ["SUPER_ADMIN", "ADMIN", "BOS", "FINANCE", "SALES", "PROCUREMENT", "GUDANG", "TEKNISI", "SE", "PM"].includes(user.role)
       ? {}
       : { OR: [{ picId: user.id }, { members: { some: { userId: user.id } } }] };
     const where = {
@@ -197,13 +233,7 @@ export class ProjectsService {
       }),
       this.prisma.main.project.count({ where }),
     ]);
-    const rows = await Promise.all(items.map((r) => this.syncPayment(r.id)));
-    const statusById = new Map(rows.map((r) => [r.id, r.paymentStatus]));
-    return paginate(
-      items.map((r) => ({ ...r, paymentStatus: statusById.get(r.id) ?? r.paymentStatus })),
-      total,
-      q,
-    );
+    return paginate(items, total, q);
   }
 
   async get(id: number, user: RequestUser) {
@@ -264,7 +294,7 @@ export class ProjectsService {
 
     // Tahapan project dihitung di server agar identik untuk semua role (PM, Procurement, dll.)
     const [invoiceCount, poCount, clientPoCount, surveyCount] = await Promise.all([
-      this.prisma.main.invoiceOut.count({ where: { projectId: id, status: { not: "BATAL" as never } } }).catch(() => 0),
+      this.prisma.main.invoiceOut.count({ where: { projectId: id, isProforma: false, status: { not: "BATAL" as never } } }).catch(() => 0),
       this.prisma.main.supplierPO.count({ where: { projectId: id, status: { notIn: ["DITOLAK", "DIBATALKAN"] as never } } }).catch(() => 0),
       project.quotationId
         ? this.prisma.main.clientPO.count({ where: { quotationId: project.quotationId } }).catch(() => 0)
@@ -286,7 +316,31 @@ export class ProjectsService {
       bast: project.status === "SELESAI" || !!project.bastFileId,
       counts: { requirements: row.requirements.length, surveys: surveyCount, clientPos: clientPoCount, supplierPos: poCount, invoices: invoiceCount },
     };
-    return { ...row, paymentStatus: synced.paymentStatus, prdFile, bahpFile, bastFile, doFile, boqFile, stages };
+    const money = canSeeProjectMoney(user);
+    return {
+      ...row,
+      // Tanpa hak lihat harga: nilai penawaran & nominal faktur tidak dikirim (status tetap terlihat)
+      quotation: row.quotation && !money ? { ...row.quotation, grandTotal: null } : row.quotation,
+      invoices: money ? row.invoices : row.invoices.map((i) => ({ id: i.id, number: i.number, status: i.status, dueDate: i.dueDate })),
+      paymentStatus: synced.paymentStatus,
+      prdFile,
+      bahpFile,
+      bastFile,
+      doFile,
+      boqFile,
+      stages,
+    };
+  }
+
+  /** Laba-rugi project (hanya untuk peran yang boleh melihat keuangan project). */
+  async pnl(id: number, user: RequestUser) {
+    const project = await this.prisma.main.project.findUnique({ where: { id } });
+    if (!project) throw new NotFoundException("Project tidak ditemukan");
+    await this.access(project, user);
+    if (!canSeeProjectMoney(user)) {
+      throw new ForbiddenException("Laba-rugi project hanya untuk Finance & pimpinan");
+    }
+    return computeProjectPnl(this.prisma.main, id);
   }
 
   async create(dto: ProjectDto, user: RequestUser) {
@@ -295,11 +349,7 @@ export class ProjectsService {
     const pic = await this.prisma.main.user.findUnique({ where: { id: picId } });
     if (!pic) throw new NotFoundException("PIC tidak ditemukan");
 
-    let customerId = dto.customerId;
-    if (type === "CUSTOMER" && !customerId) {
-      const firstCust = await this.prisma.main.customer.findFirst();
-      customerId = firstCust?.id;
-    }
+    const customerId = dto.customerId;
     if (customerId) {
       const customer = await this.prisma.main.customer.findUnique({ where: { id: customerId } });
       if (!customer) throw new NotFoundException("Customer tidak ditemukan");
@@ -342,6 +392,7 @@ export class ProjectsService {
         customerId,
         picId,
         quotationId: quotationId ?? undefined,
+        leadId: dto.leadId ?? undefined,
         startDate: dto.startDate ? new Date(dto.startDate) : new Date(),
         endDate: dto.endDate ? new Date(dto.endDate) : undefined,
         status: dto.status ?? "BERJALAN",
@@ -381,8 +432,50 @@ export class ProjectsService {
       await this.syncQuotationRequirements(project.id, project.quotationId, user).catch((err) => {
         console.warn("Gagal auto-sync BOQ penawaran ke proyek:", err);
       });
+      // Biaya survey prospek ini pindah ke HPP project
+      await this.projectCost.reclassProject(project.id, user.id).catch((err) => console.warn("Reklasifikasi biaya survey gagal:", err?.message));
     }
     return project;
+  }
+
+  /**
+   * "Jadikan proyek" dari prospek Won. Boleh dilakukan PIC (Sales) prospek itu sendiri walau tidak punya
+   * hak Buat di modul Proyek, atau siapa pun yang punya hak Buat Proyek. Satu prospek = satu proyek.
+   * PIC proyek default = PM aktif pertama (mendapat notifikasi), bukan Sales.
+   */
+  async createFromLead(leadId: number, dto: CreateProjectFromLeadDto, user: RequestUser) {
+    const lead = await this.prisma.main.lead.findUnique({
+      where: { id: leadId },
+      select: { id: true, name: true, stage: true, owner_id: true, customerId: true, targetClosing: true },
+    });
+    if (!lead) throw new NotFoundException("Prospek tidak ditemukan");
+    if (lead.stage !== "WON") throw new BadRequestException("Proyek hanya bisa dibuat dari prospek berstatus Won");
+    if (lead.owner_id !== user.id && !can(user.role, "projects", "C")) {
+      throw new ForbiddenException("Hanya PIC prospek ini (atau yang punya hak buat proyek) yang boleh menjadikannya proyek");
+    }
+    const existing = await this.prisma.main.project.findFirst({
+      where: { OR: [{ leadId: lead.id }, { quotation: { leadId: lead.id } }] },
+      select: { id: true, name: true },
+    });
+    if (existing) throw new BadRequestException(`Prospek ini sudah punya proyek "${existing.name}"`);
+
+    const pm = dto.picId
+      ? null
+      : await this.prisma.main.user.findFirst({ where: { role: "PM", status: "AKTIF" }, orderBy: { id: "asc" }, select: { id: true } });
+    const name = /^project/i.test(lead.name) ? lead.name : `Project ${lead.name}`;
+    const today = toWibDateIso();
+    return this.create(
+      {
+        name,
+        type: "CUSTOMER",
+        customerId: lead.customerId ?? undefined,
+        leadId: lead.id,
+        picId: dto.picId ?? pm?.id ?? user.id,
+        startDate: today,
+        endDate: lead.targetClosing ? lead.targetClosing.toISOString().slice(0, 10) : undefined,
+      } as ProjectDto,
+      user,
+    );
   }
 
   /** PRD: project dari lead Won hanya setelah pembayaran pertama diterima. */
@@ -490,6 +583,7 @@ export class ProjectsService {
       await this.syncQuotationRequirements(id, dto.quotationId, user).catch((err) => {
         console.warn("Gagal auto-sync BOQ penawaran ke proyek:", err);
       });
+      await this.projectCost.reclassProject(id, user.id).catch((err) => console.warn("Reklasifikasi biaya survey gagal:", err?.message));
     }
     await this.linkProjectInvoices(id);
     await this.syncPayment(id).catch(() => {});
@@ -667,6 +761,31 @@ export class ProjectsService {
     if (!project) throw new NotFoundException("Project tidak ditemukan");
     await this.access(project, user);
 
+    // 1. Bersihkan produk temporary / non-master dari database master agar tidak pernah masuk ke inventory
+    try {
+      const nonMasterProds = await this.prisma.main.product.findMany({
+        where: {
+          OR: [
+            { sku: { startsWith: "SKU-PR-" } },
+            { description: { contains: "Non-Master" } },
+            { type: "NON_MASTER" },
+          ],
+        },
+        select: { id: true },
+      });
+      if (nonMasterProds.length > 0) {
+        const ids = nonMasterProds.map((p) => p.id);
+        await this.prisma.main.projectRequirement.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
+        await this.prisma.main.stockReservation.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
+        await this.prisma.main.purchaseRequestItem.updateMany({ where: { productId: { in: ids } }, data: { productId: null } }).catch(() => {});
+        await this.prisma.main.stockBalance.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
+        await this.prisma.main.stockMovement.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
+        await this.prisma.main.serialUnit.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
+        await this.prisma.main.product.deleteMany({ where: { id: { in: ids } } }).catch(() => {});
+      }
+    } catch {}
+
+    // 2. Ambil kebutuhan barang reguler / katalog master
     let rows = await this.prisma.main.projectRequirement.findMany({
       where: { projectId },
       include: {
@@ -686,18 +805,191 @@ export class ProjectsService {
       orderBy: { id: "asc" },
     });
 
+    // Cari penawaran terkait project untuk menentukan item mana yang merupakan BOQ kontrak awal penawaran vs item tambahan di luar BOQ
+    let quotationId = project.quotationId;
+    if (!quotationId && project.customerId) {
+      const q = await this.prisma.main.quotation.findFirst({
+        where: { customerId: project.customerId },
+        orderBy: { id: "desc" },
+      });
+      if (q) {
+        quotationId = q.id;
+        await this.prisma.main.project
+          .update({ where: { id: projectId }, data: { quotationId: q.id } })
+          .catch(() => {});
+      }
+    }
+
+    const contractProductIds = new Set<number>();
+    const contractSkus = new Set<string>();
+    const contractNames = new Set<string>();
+
+    if (quotationId) {
+      const quoteRow = await this.prisma.main.quotation.findUnique({ where: { id: quotationId }, select: { items: true } });
+      {
+        try {
+          const qItems: any[] = Array.isArray(quoteRow?.items) ? (quoteRow!.items as any[]) : [];
+          for (const it of qItems) {
+            if (it.productId) contractProductIds.add(Number(it.productId));
+            if (it.sku) contractSkus.add(String(it.sku).trim().toLowerCase());
+            const rawName = String(it.item || it.name || "");
+            const clean = rawName
+              .replace(/\s*\(SN:.*?\)/gi, "")
+              .replace(/\s*\[SN:.*?\]/gi, "")
+              .replace(/\s*\(SKU-.*?\)/gi, "")
+              .replace(/\s*#\d+/g, "")
+              .trim()
+              .toLowerCase();
+            if (clean) contractNames.add(clean);
+          }
+        } catch {}
+      }
+    }
+
+    const hasContractItems = contractProductIds.size > 0 || contractSkus.size > 0 || contractNames.size > 0;
+
+    // Rekonsiliasi otomatis reservedQty untuk data lama yang sempat tertimpa akibat 2+ PR barang yang sama
+    const deliveredPrGroups = await this.prisma.main.purchaseRequestItem.groupBy({
+      by: ["productId"],
+      where: {
+        productId: { not: null },
+        request: { projectId, status: { in: ["DIKIRIM", "DITERIMA"] } },
+      },
+      _sum: { qty: true },
+    });
+    const deliveredPrByProduct = new Map<number, number>();
+    for (const g of deliveredPrGroups) {
+      if (g.productId != null) {
+        deliveredPrByProduct.set(g.productId, Number(g._sum.qty ?? 0));
+      }
+    }
+
     const withAvailability = await Promise.all(
       rows.map(async (r) => {
+        let effectiveReserved = r.reservedQty;
+        const deliveredPrQty = deliveredPrByProduct.get(r.productId) ?? 0;
+        if (deliveredPrQty > 0 && r.reservedQty < r.qty) {
+          const stockResAgg = await this.prisma.main.stockReservation.aggregate({
+            where: { requirementId: r.id, releasedAt: null },
+            _sum: { qty: true },
+          });
+          const activeStockResQty = Number(stockResAgg._sum.qty ?? 0);
+          const syncedReserved = Math.min(r.qty, Math.max(r.reservedQty, activeStockResQty + deliveredPrQty));
+          if (syncedReserved > r.reservedQty) {
+            effectiveReserved = syncedReserved;
+            await this.prisma.main.projectRequirement
+              .update({
+                where: { id: r.id },
+                data: { reservedQty: syncedReserved, status: "DIRESERVE" as never },
+              })
+              .catch(() => {});
+          }
+        }
+
         const avail = await this.availableQty(r.productId, projectId);
+        const prodSku = (r.product?.sku || "").trim().toLowerCase();
+        const cleanProdName = (r.product?.name || "").trim().toLowerCase();
+
+        let isFromContract = false;
+        if (hasContractItems) {
+          isFromContract =
+            contractProductIds.has(r.productId) ||
+            (Boolean(prodSku) && contractSkus.has(prodSku)) ||
+            (Boolean(cleanProdName) && (
+              contractNames.has(cleanProdName) ||
+              Array.from(contractNames).some((cn) => cleanProdName.includes(cn) || cn.includes(cleanProdName))
+            ));
+        }
+
         return {
           ...r,
+          reservedQty: effectiveReserved,
           neededQty: r.qty,
-          shortageQty: Math.max(0, r.qty - r.reservedQty),
+          shortageQty: Math.max(0, r.qty - effectiveReserved),
           availableQty: avail,
+          isExtra: hasContractItems ? !isFromContract : false,
         };
       }),
     );
-    return { items: withAvailability, total: withAvailability.length };
+
+    // 3. Gabungkan material non-master / pakai habis dari Purchase Request project secara virtual (tanpa disimpan ke master product)
+    const validStatuses: ("DISETUJUI" | "DIBAYAR" | "DITERIMA")[] = ["DISETUJUI", "DIBAYAR", "DITERIMA"];
+    const prs = await this.prisma.main.purchaseRequest.findMany({
+      where: {
+        projectId,
+        OR: [
+          { status: { in: validStatuses } },
+          { paymentStatus: "DIBAYAR" },
+        ],
+      },
+      include: { items: true },
+    });
+
+    const consumableTotals = new Map<string, {
+      name: string;
+      totalQty: number;
+      unit: string;
+      unitCost: number;
+      prNumbers: string[];
+      prItemIds: number[];
+    }>();
+
+    for (const pr of prs) {
+      for (const it of pr.items) {
+        if (it.customName) {
+          const cleanName = it.customName.replace(/\[PAKAI_HABIS\]|\[CONSUMABLE\]/gi, "").trim();
+          if (!cleanName) continue;
+          const key = cleanName.toLowerCase();
+          const existing = consumableTotals.get(key) || {
+            name: cleanName,
+            totalQty: 0,
+            unit: it.customUnit || "pcs",
+            unitCost: Number(it.unitCost || 0),
+            prNumbers: [],
+            prItemIds: [],
+          };
+          existing.totalQty += it.qty;
+          if (it.customUnit) existing.unit = it.customUnit;
+          if (Number(it.unitCost || 0) > 0) existing.unitCost = Number(it.unitCost || 0);
+          if (!existing.prNumbers.includes(pr.number)) existing.prNumbers.push(pr.number);
+          existing.prItemIds.push(it.id);
+          consumableTotals.set(key, existing);
+        }
+      }
+    }
+
+    const consumableItems: any[] = [];
+    let virtualId = -1000;
+    for (const [_, entry] of consumableTotals) {
+      const assignedId = entry.prItemIds.length > 0 ? -entry.prItemIds[0] : virtualId--;
+      consumableItems.push({
+        id: assignedId,
+        projectId,
+        productId: null,
+        qty: entry.totalQty,
+        neededQty: entry.totalQty,
+        reservedQty: entry.totalQty,
+        shortageQty: 0,
+        availableQty: entry.totalQty,
+        costPrice: entry.unitCost,
+        unitPrice: entry.unitCost,
+        isExtra: true,
+        status: `Tersedia & Di-reserve (${entry.totalQty})`,
+        product: {
+          id: null,
+          sku: "-",
+          name: entry.name,
+          unit: entry.unit,
+          hasSerial: false,
+          purchasePrice: entry.unitCost,
+          description: `Material Khusus Proyek (Pakai Habis / Non-Master)`,
+          category: { id: 0, name: "Material Proyek" },
+        },
+      });
+    }
+
+    const combined = [...withAvailability, ...consumableItems];
+    return { items: combined, total: combined.length };
   }
 
   /** Ketersediaan = saldo gudang − reserve aktif proyek lain. */
@@ -782,26 +1074,32 @@ export class ProjectsService {
     let productId = dto.productId;
     if (!productId && dto.name) {
       let prod = await this.prisma.main.product.findFirst({
-        where: { name: { equals: dto.name.trim(), mode: "insensitive" } },
+        where: { name: cleanName(dto.name) },
       });
+      const effectiveCost = dto.costPrice !== undefined ? Number(dto.costPrice) : (dto.price !== undefined ? Number(dto.price) : 0);
+      const descParts: string[] = [];
+      if (dto.pphMode) descParts.push(`PPH:${dto.pphMode}`);
+      if (dto.sellingPrice !== undefined) descParts.push(`SELL:${dto.sellingPrice}`);
+      const descStr = descParts.length > 0 ? descParts.join(";") : null;
+
       if (!prod) {
         const sku = `SKU-BOQ-${Date.now().toString(36).toUpperCase()}`;
         prod = await this.prisma.main.product.create({
           data: {
             sku,
-            name: dto.name.trim(),
+            name: cleanName(dto.name),
             unit: dto.unit || "unit",
-            purchasePrice: dto.price ? Number(dto.price) : 0,
-            description: dto.pphMode ? `PPH:${dto.pphMode}` : null,
+            purchasePrice: effectiveCost,
+            description: descStr,
             type: "BARANG",
           },
         });
-      } else if ((dto.price && Number(prod.purchasePrice) === 0) || dto.pphMode) {
+      } else if (effectiveCost > 0 || descStr) {
         await this.prisma.main.product.update({
           where: { id: prod.id },
           data: {
-            ...(dto.price ? { purchasePrice: Number(dto.price) } : {}),
-            ...(dto.pphMode ? { description: `PPH:${dto.pphMode}` } : {}),
+            ...(effectiveCost > 0 ? { purchasePrice: effectiveCost } : {}),
+            ...(descStr ? { description: descStr } : {}),
           },
         });
       }
@@ -811,6 +1109,15 @@ export class ProjectsService {
 
     const product = await this.prisma.main.product.findUnique({ where: { id: productId } });
     if (!product) throw new NotFoundException("Barang tidak ditemukan");
+    if (Number(product.purchasePrice) === 0 && (dto.costPrice || dto.price)) {
+      const effectiveCost = Number(dto.costPrice ?? dto.price ?? 0);
+      if (effectiveCost > 0) {
+        await this.prisma.main.product.update({
+          where: { id: productId },
+          data: { purchasePrice: effectiveCost },
+        }).catch(() => {});
+      }
+    }
     if (dto.taskId) {
       const task = await this.prisma.main.task.findUnique({ where: { id: dto.taskId } });
       if (!task || task.projectId !== projectId) throw new BadRequestException("Task bukan milik project ini");
@@ -850,20 +1157,46 @@ export class ProjectsService {
   }
 
   async updateRequirement(projectId: number, id: number, dto: RequirementDto, user: RequestUser) {
+    if (id < 0) {
+      const prItemId = Math.abs(id);
+      const prItem = await this.prisma.main.purchaseRequestItem.findUnique({
+        where: { id: prItemId },
+        include: { request: true },
+      });
+      if (prItem && prItem.request.projectId === projectId) {
+        const effectiveCost = dto.costPrice !== undefined ? Number(dto.costPrice) : (dto.price !== undefined ? Number(dto.price) : undefined);
+        await this.prisma.main.purchaseRequestItem.update({
+          where: { id: prItemId },
+          data: {
+            ...(dto.qty ? { qty: dto.qty } : {}),
+            ...(dto.name ? { customName: dto.name.trim() } : {}),
+            ...(dto.unit ? { customUnit: dto.unit.trim() } : {}),
+            ...(effectiveCost !== undefined ? { unitCost: effectiveCost } : {}),
+          },
+        });
+      }
+      return { id, ...dto, product: { id: null, name: dto.name, unit: dto.unit } };
+    }
     const project = await this.prisma.main.project.findUnique({ where: { id: projectId } });
     if (!project) throw new NotFoundException("Project tidak ditemukan");
     await this.access(project, user, true);
     const row = await this.prisma.main.projectRequirement.findUnique({ where: { id } });
     if (!row || row.projectId !== projectId) throw new NotFoundException("Kebutuhan tidak ditemukan");
 
-    if (dto.name || dto.unit || dto.price !== undefined || dto.pphMode !== undefined) {
+    if (dto.name || dto.unit || dto.price !== undefined || dto.costPrice !== undefined || dto.sellingPrice !== undefined || dto.pphMode !== undefined) {
+      const effectiveCost = dto.costPrice !== undefined ? Number(dto.costPrice) : (dto.price !== undefined ? Number(dto.price) : undefined);
+      const descParts: string[] = [];
+      if (dto.pphMode) descParts.push(`PPH:${dto.pphMode}`);
+      if (dto.sellingPrice !== undefined) descParts.push(`SELL:${dto.sellingPrice}`);
+      const descStr = descParts.length > 0 ? descParts.join(";") : undefined;
+
       await this.prisma.main.product.update({
         where: { id: row.productId },
         data: {
           ...(dto.name ? { name: dto.name.trim() } : {}),
           ...(dto.unit ? { unit: dto.unit.trim() } : {}),
-          ...(dto.price !== undefined ? { purchasePrice: Number(dto.price) } : {}),
-          ...(dto.pphMode !== undefined ? { description: dto.pphMode ? `PPH:${dto.pphMode}` : null } : {}),
+          ...(effectiveCost !== undefined ? { purchasePrice: effectiveCost } : {}),
+          ...(descStr !== undefined ? { description: descStr } : {}),
         },
       });
     }
@@ -893,6 +1226,44 @@ export class ProjectsService {
   }
 
   async removeRequirement(projectId: number, id: number, user: RequestUser) {
+    if (id < 0) {
+      const prItemId = Math.abs(id);
+      const prItem = await this.prisma.main.purchaseRequestItem.findUnique({
+        where: { id: prItemId },
+        include: { request: true },
+      });
+      if (prItem && prItem.request.projectId === projectId) {
+        const cleanName = (prItem.customName || "").replace(/\[PAKAI_HABIS\]|\[CONSUMABLE\]/gi, "").trim();
+        const matchingItems = await this.prisma.main.purchaseRequestItem.findMany({
+          where: {
+            request: { projectId },
+            customName: { contains: cleanName },
+          },
+        });
+
+        for (const item of matchingItems) {
+          const otherItemsCount = await this.prisma.main.purchaseRequestItem.count({
+            where: { requestId: item.requestId, NOT: { id: item.id } },
+          });
+          if (otherItemsCount === 0) {
+            await this.prisma.main.approval.deleteMany({
+              where: { kind: "PURCHASE_REQUEST", entityId: item.requestId },
+            }).catch(() => {});
+            await this.prisma.main.purchaseRequestItem.deleteMany({
+              where: { requestId: item.requestId },
+            }).catch(() => {});
+            await this.prisma.main.purchaseRequest.delete({
+              where: { id: item.requestId },
+            }).catch(() => {});
+          } else {
+            await this.prisma.main.purchaseRequestItem.delete({
+              where: { id: item.id },
+            }).catch(() => {});
+          }
+        }
+      }
+      return { id, deleted: true };
+    }
     const project = await this.prisma.main.project.findUnique({ where: { id: projectId } });
     if (!project) throw new NotFoundException("Project tidak ditemukan");
     await this.access(project, user, true);
@@ -952,19 +1323,10 @@ export class ProjectsService {
     const project = await this.prisma.main.project.findUnique({ where: { id: projectId } });
     if (!project) throw new NotFoundException("Project tidak ditemukan");
 
-    const metaSetting = await this.prisma.main.systemSetting.findUnique({
-      where: { key: `quotation.meta.${quotationId}` },
-    });
-    if (!metaSetting?.value) return { imported: 0, items: [] };
+    const quoteRow = await this.prisma.main.quotation.findUnique({ where: { id: quotationId }, select: { items: true } });
+    if (!Array.isArray(quoteRow?.items)) return { imported: 0, items: [] };
 
-    let parsed: any;
-    try {
-      parsed = JSON.parse(metaSetting.value);
-    } catch {
-      return { imported: 0, items: [] };
-    }
-
-    const qItems = Array.isArray(parsed?.items) ? parsed.items : [];
+    const qItems: any[] = quoteRow.items as any[];
     let imported = 0;
     const results = [];
 
@@ -1182,8 +1544,8 @@ export class ProjectsService {
     if (!project) throw new NotFoundException("Project tidak ditemukan");
     await this.access(project, user, true);
 
-    const docNumber = dto.number?.trim() || `BAST-${project.id}-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`;
-    const docDate = dto.date ? new Date(dto.date).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const docNumber = dto.number?.trim() || `BAST-${project.id}-${toWibDateIso().replace(/-/g, "")}`;
+    const docDate = dto.date ? new Date(dto.date).toISOString().slice(0, 10) : toWibDateIso();
     const p1Comp = dto.party1Company?.trim() || "PT GHINA MULTI PRIMA";
     const p1Name = dto.party1Name?.trim() || project.pic?.name || user.name || "Project Manager";
     const p1Title = dto.party1Title?.trim() || "Project Manager";
@@ -1220,14 +1582,54 @@ export class ProjectsService {
       ]);
     });
 
+    let logoImage: string | undefined;
+    if (dto.logoFileId) {
+      try {
+        const file = await this.upload.read(dto.logoFileId);
+        if (file?.buffer) {
+          const mime = file.contentType || "image/png";
+          logoImage = `data:${mime};base64,${file.buffer.toString("base64")}`;
+        }
+      } catch {}
+    } else if (dto.logoBase64) {
+      logoImage = dto.logoBase64;
+    }
+
+    const headerElement = logoImage
+      ? {
+          columns: [
+            {
+              width: 85,
+              image: logoImage,
+              fit: [80, 50],
+              alignment: "left",
+            },
+            {
+              width: "*",
+              stack: [
+                { text: p1Comp.toUpperCase(), fontSize: 13, bold: true, alignment: "right" },
+                { text: "BERITA ACARA SERAH TERIMA PEKERJAAN (BAST)", fontSize: 10, bold: true, color: "#374151", alignment: "right", margin: [0, 4, 0, 0] },
+              ],
+              margin: [10, 4, 0, 0],
+            },
+          ],
+          margin: [0, 0, 0, 8],
+        }
+      : {
+          stack: [
+            { text: p1Comp.toUpperCase(), fontSize: 14, bold: true, alignment: "center" },
+            { text: "BERITA ACARA SERAH TERIMA PEKERJAAN (BAST)", fontSize: 11, bold: true, alignment: "center", margin: [0, 4, 0, 8] },
+          ],
+          margin: [0, 0, 0, 8],
+        };
+
     const docDefinition: any = {
       pageSize: "A4",
       pageMargins: [40, 40, 40, 40],
       content: [
-        { text: p1Comp.toUpperCase(), fontSize: 14, bold: true, alignment: "center" },
-        { text: "BERITA ACARA SERAH TERIMA PEKERJAAN (BAST)", fontSize: 12, bold: true, alignment: "center", margin: [0, 4, 0, 15] },
+        headerElement,
         {
-          canvas: [{ type: "line", x1: 0, y1: 0, x2: 515, y2: 0, lineWidth: 1, lineColor: "#9ca3af" }],
+          canvas: [{ type: "line", x1: 0, y1: 0, x2: 515, y2: 0, lineWidth: 1.5, lineColor: "#1f2937" }],
           margin: [0, 0, 0, 15],
         },
         {
@@ -1337,6 +1739,27 @@ export class ProjectsService {
       where: { id },
       data: { bastFileId: saved.id },
     });
+
+    await this.prisma.main.systemSetting.upsert({
+      where: { key: `project.bast.${id}` },
+      update: {
+        value: JSON.stringify({
+          party1Company: p1Comp,
+          party1Name: p1Name,
+          party1Title: p1Title,
+          logoFileId: dto.logoFileId ?? null,
+        }),
+      },
+      create: {
+        key: `project.bast.${id}`,
+        value: JSON.stringify({
+          party1Company: p1Comp,
+          party1Name: p1Name,
+          party1Title: p1Title,
+          logoFileId: dto.logoFileId ?? null,
+        }),
+      },
+    }).catch(() => {});
 
     await this.audit.log({
       actor: user,

@@ -3,9 +3,8 @@ import { FileInterceptor } from "@nestjs/platform-express";
 import type { Response } from "express";
 import { IsIn } from "class-validator";
 import { InvoiceOutService } from "./invoice-out.service.js";
-import { FinanceListQuery, InvoiceOutDto, PaymentDto } from "./dto.js";
+import { ConvertProformaDto, FinanceListQuery, InvoiceOutDto, PaymentDto } from "./dto.js";
 import { Require } from "../common/decorators/require-permission.decorator.js";
-import { Public } from "../common/decorators/public.decorator.js";
 import { CurrentUser, type RequestUser } from "../common/decorators/current-user.decorator.js";
 
 class StatusOnlyDto {
@@ -82,8 +81,8 @@ export class InvoiceOutController {
     res?.end(csv);
   }
 
-  @Public()
   @Get(":id/excel")
+  @Require("financeOut", "L")
   async downloadExcel(@Param("id", ParseIntPipe) id: number, @Res() res: Response) {
     const { buffer, filename } = await this.service.exportExcel(id);
     res.setHeader(
@@ -95,8 +94,8 @@ export class InvoiceOutController {
     res.end(buffer);
   }
 
-  @Public()
   @Get(":id/pdf")
+  @Require("financeOut", "L")
   async downloadPdf(@Param("id", ParseIntPipe) id: number, @Res() res: Response) {
     const { buffer, filename } = await this.service.exportPdf(id);
     res.setHeader("Content-Type", "application/pdf");
@@ -135,10 +134,29 @@ export class InvoiceOutController {
     return this.service.setStatus(id, dto.status, user);
   }
 
+  /** Terbitkan invoice resmi dari proforma invoice. */
+  @Post(":id/convert-proforma")
+  @Require("invoices", "C")
+  convertProforma(@Param("id", ParseIntPipe) id: number, @Body() dto: ConvertProformaDto, @CurrentUser() user: RequestUser) {
+    return this.service.convertProforma(id, dto, user);
+  }
+
   @Post(":id/payments")
   @Require("financeOut", "C")
   pay(@Param("id", ParseIntPipe) id: number, @Body() dto: PaymentDto, @CurrentUser() user: RequestUser) {
     return this.service.addPayment(id, dto, user);
+  }
+
+  /** Void pembayaran yang salah / dobel: jurnal kas dibalik, sisa tagihan kembali. */
+  @Delete(":id/payments/:paymentId")
+  @Require("financeOut", "U")
+  voidPayment(
+    @Param("id", ParseIntPipe) id: number,
+    @Param("paymentId", ParseIntPipe) paymentId: number,
+    @Query("reason") reason: string | undefined,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.service.voidPayment(id, paymentId, reason, user);
   }
 
   @Delete(":id")

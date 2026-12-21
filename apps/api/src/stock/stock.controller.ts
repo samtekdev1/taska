@@ -1,10 +1,13 @@
-import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query, StreamableFile } from "@nestjs/common";
 import { MovementsService } from "./movements.service.js";
 import { SerialsService } from "./serials.service.js";
 import { OpnameService } from "./opname.service.js";
 import { ReservationsService } from "./reservations.service.js";
 import { DamagesService } from "./damages.service.js";
+import { StockPdfService } from "./stock-pdf.builder.js";
 import {
+  AddNonSerialStockDto,
+  CheckSerialDuplicatesDto,
   CreateSerialBatchDto,
   DamageCreateDto,
   DamageListQuery,
@@ -18,8 +21,12 @@ import {
   ReplaceSerialDto,
   SerialListQuery,
   SerialStatusDto,
+  StockExportPdfQuery,
   SummaryQuery,
+  TransferBatchDto,
   TransferDto,
+  UpdateSerialDto,
+  ValuateMovementDto,
 } from "./dto.js";
 import type { OpnameListQuery } from "./opname.service.js";
 import { Require } from "../common/decorators/require-permission.decorator.js";
@@ -51,16 +58,73 @@ export class MovementsController {
   transfer(@Body() dto: TransferDto, @CurrentUser() user: RequestUser) {
     return this.service.transfer(dto, user);
   }
+
+  @Post("transfer-batch")
+  @Require("stock", "C")
+  transferBatch(@Body() dto: TransferBatchDto, @CurrentUser() user: RequestUser) {
+    return this.service.transferBatch(dto, user);
+  }
+
+  @Post("stock-in")
+  @Require("stock", "C")
+  addNonSerialStock(@Body() dto: AddNonSerialStockDto, @CurrentUser() user: RequestUser) {
+    return this.service.addNonSerialStock(dto, user);
+  }
+
+  @Get("pending-valuation")
+  @Require("accounting", "L")
+  pendingValuation() {
+    return this.service.listPendingValuation();
+  }
+
+  @Post(":id/valuate")
+  @Require("accounting", "C")
+  valuate(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: ValuateMovementDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.service.valuate(id, dto, user);
+  }
 }
 
 @Controller("stock")
 export class StockController {
-  constructor(private readonly service: MovementsService) {}
+  constructor(
+    private readonly service: MovementsService,
+    private readonly pdfService: StockPdfService,
+  ) {}
 
   @Get("summary")
   @Require("stock", "L")
   summary(@Query() q: SummaryQuery) {
     return this.service.summary(q);
+  }
+
+  @Get("export-pdf")
+  @Require("stock", "L")
+  async exportPdf(
+    @Query() q: StockExportPdfQuery,
+    @CurrentUser() user: RequestUser,
+  ): Promise<StreamableFile> {
+    const { buffer, filename } = await this.pdfService.generateReportPdf(q, user);
+    return new StreamableFile(buffer, {
+      type: "application/pdf",
+      disposition: `attachment; filename="${filename}"`,
+    });
+  }
+
+  @Get("export-excel")
+  @Require("stock", "L")
+  async exportExcel(
+    @Query() q: StockExportPdfQuery,
+    @CurrentUser() user: RequestUser,
+  ): Promise<StreamableFile> {
+    const { buffer, filename } = await this.pdfService.generateReportExcel(q, user);
+    return new StreamableFile(buffer, {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      disposition: `attachment; filename="${filename}"`,
+    });
   }
 }
 
@@ -78,6 +142,12 @@ export class SerialsController {
   @Require("stock", "C")
   createBatch(@Body() dto: CreateSerialBatchDto, @CurrentUser() user: RequestUser) {
     return this.service.createBatch(dto, user);
+  }
+
+  @Post("check-duplicates")
+  @Require("stock", "L")
+  checkDuplicates(@Body() dto: CheckSerialDuplicatesDto) {
+    return this.service.checkDuplicates(dto);
   }
 
   @Get(":id")
@@ -104,6 +174,25 @@ export class SerialsController {
     @CurrentUser() user: RequestUser,
   ) {
     return this.service.replace(id, dto, user);
+  }
+
+  @Patch(":id")
+  @Require("stock", "U")
+  updateSn(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: UpdateSerialDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.service.updateSn(id, dto, user);
+  }
+
+  @Delete(":id")
+  @Require("stock", "A")
+  remove(
+    @Param("id", ParseIntPipe) id: number,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.service.remove(id, user);
   }
 }
 

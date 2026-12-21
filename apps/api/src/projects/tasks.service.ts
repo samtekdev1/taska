@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { PrismaService } from "../prisma/prisma.service.js";
 import { AuditService } from "../audit/audit.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
+import { can } from "../rbac/permissions.js";
 import type { RequestUser } from "../common/decorators/current-user.decorator.js";
 import { ProjectsService } from "./projects.service.js";
 import { AssignDto, TaskDto, TaskStatusDto } from "./dto.js";
@@ -77,11 +78,7 @@ export class TasksService {
     const where = isManager
       ? {}
       : {
-          OR: [
-            { assigneeId: user.id },
-            { project: { picId: user.id } },
-            { project: { members: { some: { userId: user.id } } } },
-          ],
+          assigneeId: user.id,
         };
     const rows = await this.prisma.main.task.findMany({
       where,
@@ -131,10 +128,17 @@ export class TasksService {
     return user;
   }
 
+  private canManageDeadline(user: RequestUser): boolean {
+    return can(user.role, "projects", "C");
+  }
+
   async create(projectId: number, dto: TaskDto, user: RequestUser) {
     const project = await this.projectOf(projectId);
     await this.assertParent(projectId, dto.parentId);
     if (dto.assigneeId !== undefined) await this.assertAssignee(dto.assigneeId);
+    if (dto.dueDate && !this.canManageDeadline(user)) {
+      throw new ForbiddenException("Hanya peran yang memiliki akses buat proyek (seperti PM) yang dapat mengatur tenggat waktu tugas");
+    }
 
     const task = await this.prisma.main.task.create({
       data: {
@@ -189,6 +193,22 @@ export class TasksService {
       await this.assertAssignee(dto.assigneeId);
     }
 
+    if (dto.dueDate !== undefined) {
+      const oldIso = task.dueDate ? task.dueDate.toISOString().slice(0, 10) : "";
+      const nextIso = dto.dueDate ? new Date(dto.dueDate).toISOString().slice(0, 10) : "";
+      if (nextIso !== oldIso && !this.canManageDeadline(user)) {
+        throw new ForbiddenException("Hanya peran yang memiliki akses buat proyek (seperti PM) yang dapat mengatur tenggat waktu tugas");
+      }
+    }
+
+    const proofId = dto.proofFileId ?? dto.bastFileId ?? dto.fileId;
+    if (dto.status === "DONE") {
+      const hasProof = proofId ?? task.bastFileId;
+      if (!hasProof) {
+        throw new BadRequestException("Bukti selesai tugas (foto/dokumen) wajib dilampirkan sebelum status dapat diubah menjadi DONE");
+      }
+    }
+
     const nextProgress =
       dto.progress !== undefined
         ? dto.progress
@@ -205,6 +225,10 @@ export class TasksService {
       data: {
         name: dto.name ?? task.name,
         description: dto.description !== undefined ? dto.description : task.description,
+        completionNote:
+          dto.completionNote !== undefined
+            ? dto.completionNote.trim() || null
+            : task.completionNote,
         parentId: dto.parentId !== undefined ? dto.parentId : task.parentId,
         assigneeId: dto.assigneeId !== undefined ? dto.assigneeId : task.assigneeId,
         dueDate: dto.dueDate !== undefined ? (dto.dueDate ? new Date(dto.dueDate) : null) : task.dueDate,
@@ -213,7 +237,7 @@ export class TasksService {
         progress: nextProgress,
         needsPurchase: dto.needsPurchase ?? task.needsPurchase,
         bahpFileId: dto.bahpFileId ?? task.bahpFileId,
-        bastFileId: dto.bastFileId ?? task.bastFileId,
+        bastFileId: proofId ?? task.bastFileId,
         doFileId: dto.doFileId ?? task.doFileId,
       },
       include: {
@@ -248,10 +272,35 @@ export class TasksService {
   async setStatus(id: number, dto: TaskStatusDto, user: RequestUser) {
     const task = await this.prisma.main.task.findUnique({ where: { id }, include: { project: true } });
     if (!task) throw new NotFoundException("Task tidak ditemukan");
+
+    const proofFileId = dto.proofFileId ?? dto.bastFileId ?? dto.fileId;
+    if (dto.status === "DONE") {
+      const hasProof = proofFileId ?? task.bastFileId;
+      if (!hasProof) {
+        throw new BadRequestException("Bukti selesai tugas (foto/dokumen) wajib dilampirkan sebelum status dapat diubah menjadi DONE");
+      }
+    }
+
+    if (proofFileId) {
+      await this.prisma.main.file.update({
+        where: { id: proofFileId },
+        data: { refType: "task-proof", refId: String(id) },
+      }).catch(() => {});
+    }
+
+    const nextNote =
+      dto.completionNote !== undefined ? dto.completionNote : dto.note;
     const progress = dto.status === "DONE" ? 100 : (dto.progress ?? task.progress);
     const updated = await this.prisma.main.task.update({
       where: { id },
-      data: { status: dto.status as any, progress },
+      data: {
+        status: dto.status as any,
+        progress,
+        ...(proofFileId ? { bastFileId: proofFileId } : {}),
+        ...(nextNote !== undefined
+          ? { completionNote: nextNote.trim() || null }
+          : {}),
+      },
       include: {
         project: { select: { id: true, name: true } },
         assignee: { select: { id: true, name: true, role: true } },
@@ -335,6 +384,7 @@ export class TasksService {
     const map: [number | undefined, string][] = [
       [dto.bahpFileId, "task-bahp"],
       [dto.bastFileId, "task-bast"],
+      [dto.proofFileId ?? dto.fileId, "task-proof"],
       [dto.doFileId, "task-do"],
     ];
     for (const [fileId, refType] of map) {

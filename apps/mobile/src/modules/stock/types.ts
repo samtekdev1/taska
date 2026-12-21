@@ -2,8 +2,9 @@ export const STOCK_TABS = [
   "List Barang & Jasa",
   "Per Gudang",
   "Per Serial Number",
+  "Transfer Antar Gudang",
   "Pergerakan Stok",
-  "Reservasi Project",
+  "Reservasi Proyek",
 ] as const;
 
 export type StockTab = typeof STOCK_TABS[number];

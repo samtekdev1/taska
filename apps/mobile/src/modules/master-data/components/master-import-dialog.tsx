@@ -4,9 +4,9 @@ import { FileSpreadsheet, CheckCircle2 } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { FormField } from "@/components/taska/basics";
-import { SearchableSelect } from "@/components/taska/dialogs";
-import { FileUploader } from "@/components/taska/file-uploader";
+import { FormField } from "@/components/akuntra/basics";
+import { SearchableSelect } from "@/components/akuntra/dialogs";
+import { FileUploader } from "@/components/akuntra/file-uploader";
 import { apiBase, getAccess, uploadMasterImport, type MasterImportType } from "@/services/api";
 import { colors } from "@/tokens";
 
@@ -23,7 +23,7 @@ export function MasterImportDialog({
   onSuccess,
   toast,
 }: MasterImportDialogProps) {
-  const [importTarget, setImportTarget] = React.useState("Customer (Data Klien & PIC)");
+  const [importTarget, setImportTarget] = React.useState("Pelanggan (Data Pelanggan & PIC)");
   const [importFile, setImportFile] = React.useState<{ name: string; blob?: Blob; uri?: string } | null>(null);
   const [importBusy, setImportBusy] = React.useState(false);
   const [importResult, setImportResult] = React.useState<{
@@ -95,8 +95,8 @@ export function MasterImportDialog({
                 setImportResult(null);
               }}
               options={[
-                "Customer (Data Klien & PIC)",
-                "Supplier (Vendor Penyedia)",
+                "Pelanggan (Data Pelanggan & PIC)",
+                "Pemasok (Vendor Penyedia)",
                 "Produk & SKU Barang",
                 "Gudang & Lokasi Inventori",
                 "Saldo Stok Awal per Gudang",

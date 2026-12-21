@@ -3,57 +3,72 @@ import { View, ScrollView, Pressable } from "react-native";
 import { Text } from "@/components/ui/text";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Panel } from "@/components/taska/basics";
-import { DatePicker } from "@/components/taska/dialogs";
-import { CheckCircle2, FileSpreadsheet, Search, ChevronLeft, ChevronRight } from "lucide-react-native";
+import { Panel } from "@/components/akuntra/basics";
+import { DatePicker } from "@/components/akuntra/dialogs";
+import { CheckCircle2, FileSpreadsheet, Search, ChevronLeft, ChevronRight, Trash2, RefreshCw, Eye, ArrowDownWideNarrow, ArrowUpNarrowWide } from "lucide-react-native";
 import { colors } from "@/tokens";
 import { rupiah } from "@/lib/format";
 import { JournalLine } from "@/lib/accounting";
+import { JournalEntryDetailDialog } from "./journal-entry-detail-dialog";
 
 interface JournalTabProps {
   fin: any;
+  onRefresh?: () => void;
   handleExportJournalCsv: () => void;
   journalQuery: string;
   setJournalQuery: (v: string) => void;
   journalDate?: string;
   setJournalDate?: (v: string) => void;
+  journalSortOrder?: "newest" | "oldest";
+  setJournalSortOrder?: (v: "newest" | "oldest") => void;
   journalPage: number;
   setJournalPage: React.Dispatch<React.SetStateAction<number>>;
   journalSourceFilter: string;
   setJournalSourceFilter: (v: string) => void;
   filteredJournal: JournalLine[];
   pagedJournal: JournalLine[];
+  allJournalLines: JournalLine[];
   currentJournalPage: number;
   totalJournalPages: number;
   JOURNAL_PAGE_SIZE: number;
   setJournalPageSize?: (s: number) => void;
   onSelectAccount: (code: string) => void;
+  onDeleteManualJournal?: (target: { id: string; journalNo?: string; keterangan?: string }) => void;
 }
 
 export function JournalTab({
   fin,
+  onRefresh,
   handleExportJournalCsv,
   journalQuery,
   setJournalQuery,
   journalDate,
   setJournalDate,
+  journalSortOrder = "newest",
+  setJournalSortOrder,
   setJournalPage,
   journalSourceFilter,
   setJournalSourceFilter,
   filteredJournal,
   pagedJournal,
+  allJournalLines,
   currentJournalPage,
   totalJournalPages,
   JOURNAL_PAGE_SIZE,
   setJournalPageSize,
   onSelectAccount,
+  onDeleteManualJournal,
 }: JournalTabProps) {
+  const [selectedLine, setSelectedLine] = React.useState<JournalLine | null>(null);
+
   return (
     <View className="gap-4 w-full">
-      <View className="bg-primary/10 border-primary/30 rounded-xl border p-4 flex-row flex-wrap items-center justify-between gap-3">
-        <View className="flex-row items-center gap-3">
-          <CheckCircle2 size={20} color={colors.primary} />
-          <View>
+      <View className="bg-primary/10 border-primary/30 overflow-hidden rounded-xl border p-4 flex-row flex-wrap items-center justify-between gap-3">
+        <View className="flex-1 min-w-[220px] flex-row items-start gap-3">
+          <View className="shrink-0 pt-0.5">
+            <CheckCircle2 size={20} color={colors.primary} />
+          </View>
+          <View className="flex-1 min-w-0 gap-0.5">
             <Text className="text-sm font-bold text-foreground">
               Buku Jurnal Umum Berpasangan (Double-Entry General Journal)
             </Text>
@@ -62,81 +77,131 @@ export function JournalTab({
             </Text>
           </View>
         </View>
-        <Button size="sm" variant="outline" onPress={handleExportJournalCsv} className="gap-1.5 h-8">
-          <FileSpreadsheet size={14} color={colors.success} />
-          <Text className="text-xs">Download CSV Jurnal</Text>
-        </Button>
+        <View className="flex-row flex-wrap items-center gap-2">
+          {onRefresh && (
+            <Button size="sm" variant="outline" onPress={onRefresh} className="gap-1.5 h-8">
+              <RefreshCw size={13} color={colors.text} />
+              <Text className="text-xs">Refresh</Text>
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onPress={handleExportJournalCsv} className="gap-1.5 h-8">
+            <FileSpreadsheet size={14} color={colors.success} />
+            <Text className="text-xs">Download CSV Jurnal</Text>
+          </Button>
+        </View>
       </View>
 
-      <Panel title="Daftar Transaksi Ayat Jurnal" subtitle="Pencatatan kronologis debit dan kredit atas seluruh transaksi operasional & manual">
+      <Panel title="Daftar Transaksi Ayat Jurnal" subtitle="Pencatatan kronologis debit dan kredit atas seluruh transaksi operasional & manual · Klik baris untuk melihat detail dan dokumen terkait">
         <View className="gap-3">
-          <View className="flex-row flex-wrap items-center justify-between gap-2.5">
-            <View className="flex-row flex-wrap items-center gap-2 flex-1 min-w-[280px]">
-              <View className="flex-row items-center gap-2 flex-1 min-w-[200px] bg-card border border-border/80 rounded-xl px-3 h-10 shadow-sm">
-                <Search size={15} color={colors.textSecondary} />
-                <Input
-                  value={journalQuery}
-                  onChangeText={(value) => {
-                    setJournalQuery(value);
+          <View className="flex-row flex-wrap items-center gap-2.5 w-full">
+            <View className="flex-row items-center gap-2 flex-1 min-w-[200px] bg-card border border-border/80 rounded-xl px-3 h-10 shadow-sm">
+              <Search size={15} color={colors.textSecondary} />
+              <Input
+                value={journalQuery}
+                onChangeText={(value) => {
+                  setJournalQuery(value);
+                  setJournalPage(1);
+                }}
+                placeholder="Cari nomor jurnal, referensi, kode/nama akun, uraian..."
+                className="flex-1 h-8 text-xs border-0 bg-transparent px-0 shadow-none"
+              />
+            </View>
+            {setJournalDate ? (
+              <View className="w-full sm:w-auto">
+                <DatePicker
+                  value={journalDate}
+                  onChange={(val) => {
+                    setJournalDate(val);
                     setJournalPage(1);
                   }}
-                  placeholder="Cari nomor jurnal, referensi, kode/nama akun, uraian..."
-                  className="flex-1 h-8 text-xs border-0 bg-transparent px-0 shadow-none"
+                  placeholder="Filter tanggal..."
+                  clearable
+                  className="h-10 min-w-[160px] max-w-[220px] rounded-xl bg-card border-border/80 shadow-sm px-3"
                 />
               </View>
-              {setJournalDate ? (
-                <View className="w-full sm:w-auto">
-                  <DatePicker
-                    value={journalDate}
-                    onChange={(val) => {
-                      setJournalDate(val);
-                      setJournalPage(1);
-                    }}
-                    placeholder="Filter tanggal..."
-                    clearable
-                    className="h-10 min-w-[160px] max-w-[220px] rounded-xl bg-card border-border/80 shadow-sm px-3"
-                  />
-                </View>
-              ) : null}
-            </View>
-            <View className="flex-row flex-wrap gap-1.5">
-              {[
-                "Semua",
-                "Invoice Client",
-                "Pembayaran Invoice",
-                "PO Supplier",
-                "Pelunasan PO",
-                "Pengeluaran (Expense)",
-                "Pembayaran Pengeluaran",
-                "Reimburse",
-                "Pembayaran Reimburse",
-                "Payroll & Gaji",
-                "Jurnal Manual",
-              ].map((s) => (
+            ) : null}
+            {setJournalSortOrder ? (
+              <View className="flex-row items-center bg-card border border-border/80 rounded-xl p-1 h-10 shadow-sm gap-1">
                 <Pressable
-                  key={s}
                   onPress={() => {
-                    setJournalSourceFilter(s);
+                    setJournalSortOrder("newest");
                     setJournalPage(1);
                   }}
-                  className={
-                    journalSourceFilter === s
-                      ? "bg-primary/20 border-primary rounded-md border px-2.5 py-1"
-                      : "bg-panel border-border rounded-md border px-2.5 py-1"
-                  }
+                  className={`flex-row items-center gap-1.5 px-2.5 h-8 rounded-lg ${
+                    journalSortOrder === "newest" ? "bg-primary" : "hover:bg-panel"
+                  }`}
                 >
+                  <ArrowDownWideNarrow size={13} color={journalSortOrder === "newest" ? "#FFFFFF" : colors.textSecondary} />
                   <Text
-                    className={
-                      journalSourceFilter === s
-                        ? "text-primary text-xs font-semibold"
-                        : "text-muted-foreground text-xs"
-                    }
+                    className={`text-xs font-semibold ${
+                      journalSortOrder === "newest" ? "text-white" : "text-muted-foreground"
+                    }`}
                   >
-                    {s}
+                    Terbaru
                   </Text>
                 </Pressable>
-              ))}
-            </View>
+                <Pressable
+                  onPress={() => {
+                    setJournalSortOrder("oldest");
+                    setJournalPage(1);
+                  }}
+                  className={`flex-row items-center gap-1.5 px-2.5 h-8 rounded-lg ${
+                    journalSortOrder === "oldest" ? "bg-primary" : "hover:bg-panel"
+                  }`}
+                >
+                  <ArrowUpNarrowWide size={13} color={journalSortOrder === "oldest" ? "#FFFFFF" : colors.textSecondary} />
+                  <Text
+                    className={`text-xs font-semibold ${
+                      journalSortOrder === "oldest" ? "text-white" : "text-muted-foreground"
+                    }`}
+                  >
+                    Terlama
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+
+          <View className="flex-row flex-wrap items-center gap-1.5 py-1 w-full" style={{ width: "100%", flexWrap: "wrap" }}>
+            {[
+              "Semua",
+              "Faktur Pelanggan",
+              "Pembayaran Faktur",
+              "Pengiriman Barang",
+              "PO Pemasok",
+              "Penerimaan Barang",
+              "Pelunasan PO",
+              "Pembelian Ritel",
+              "Pengeluaran (Expense)",
+              "Pembayaran Pengeluaran",
+              "Reimburse",
+              "Pembayaran Reimburse",
+              "Payroll & Gaji",
+              "Jurnal Manual",
+            ].map((s) => (
+              <Pressable
+                key={s}
+                onPress={() => {
+                  setJournalSourceFilter(s);
+                  setJournalPage(1);
+                }}
+                className={
+                  journalSourceFilter === s
+                    ? "bg-primary/20 border-primary rounded-md border px-2.5 py-1"
+                    : "bg-panel border-border rounded-md border px-2.5 py-1"
+                }
+              >
+                <Text
+                  className={
+                    journalSourceFilter === s
+                      ? "text-primary text-xs font-semibold"
+                      : "text-muted-foreground text-xs"
+                  }
+                >
+                  {s}
+                </Text>
+              </Pressable>
+            ))}
           </View>
 
           <ScrollView
@@ -146,15 +211,16 @@ export function JournalTab({
             className="w-full"
           >
             <View className="min-w-full w-full gap-0.5">
-              <View className="bg-panel border-border flex-row items-center border-b px-3 py-2.5 rounded-t-lg">
-                <Text className="w-[85px] text-xs font-bold">No. Jurnal</Text>
+              <View className="bg-panel border-border flex-row items-center border-b px-4 py-2.5 rounded-t-lg w-full">
+                <Text className="w-[145px] text-xs font-bold">No. Jurnal</Text>
                 <Text className="w-[130px] text-xs font-bold">Tanggal & Waktu</Text>
-                <Text className="w-[125px] text-xs font-bold">Referensi</Text>
-                <Text className="w-[75px] text-xs font-bold">Akun</Text>
+                <Text className="w-[170px] text-xs font-bold pr-2">Referensi</Text>
+                <Text className="w-[95px] text-xs font-bold pr-2">Akun</Text>
                 <Text className="w-[220px] text-xs font-bold">Nama Akun</Text>
-                <Text className="flex-1 text-xs font-bold">Uraian Transaksi</Text>
-                <Text className="w-[125px] text-xs font-bold text-right">Debit (Rp)</Text>
-                <Text className="w-[125px] text-xs font-bold text-right">Kredit (Rp)</Text>
+                <Text className="flex-1 min-w-[220px] text-xs font-bold">Uraian Transaksi</Text>
+                <Text className="w-[135px] text-xs font-bold text-right pr-2">Debit (Rp)</Text>
+                <Text className="w-[135px] text-xs font-bold text-right pr-2">Kredit (Rp)</Text>
+                <Text className="w-[72px] text-xs font-bold text-center">Aksi</Text>
               </View>
               {filteredJournal.length === 0 ? (
                 <View className="py-12 items-center justify-center">
@@ -165,22 +231,27 @@ export function JournalTab({
                   if (!line) return null;
                   const isCredit = (line.kredit ?? 0) > 0 && (line.debit ?? 0) === 0;
                   return (
-                    <View
+                    <Pressable
                       key={line.id}
-                      className="border-border/50 flex-row items-center border-b px-3 py-2 hover:bg-panel/40"
+                      onPress={() => setSelectedLine(line)}
+                      accessibilityLabel={`Lihat detail jurnal ${line.journalNo}`}
+                      className="border-border/50 flex-row items-center border-b px-4 py-2 hover:bg-panel/40 active:bg-primary/5 w-full"
                     >
-                      <Text className="w-[85px] text-xs font-mono text-muted-foreground">
+                      <Text className="w-[145px] text-xs font-mono text-muted-foreground" numberOfLines={1}>
                         {line.journalNo}
                       </Text>
                       <Text className="w-[130px] text-xs font-mono text-muted-foreground">
                         {line.tanggal}
                       </Text>
-                      <Text className="w-[125px] text-xs font-semibold font-mono" numberOfLines={1}>
+                      <Text className="w-[170px] text-xs font-semibold font-mono pr-2" numberOfLines={1}>
                         {line.refNo}
                       </Text>
                       <Pressable
-                        onPress={() => onSelectAccount(line.kodeAkun)}
-                        className="w-[75px]"
+                        onPress={(event) => {
+                          event.stopPropagation?.();
+                          onSelectAccount(line.kodeAkun);
+                        }}
+                        className="w-[95px] pr-2"
                       >
                         <Text className="text-xs font-bold font-mono text-primary underline">
                           {line.kodeAkun}
@@ -192,16 +263,48 @@ export function JournalTab({
                       >
                         {line.namaAkun}
                       </Text>
-                      <Text className="flex-1 text-xs text-muted-foreground pr-3" numberOfLines={1}>
+                      <Text className="flex-1 min-w-[220px] text-xs text-muted-foreground pr-3" numberOfLines={1}>
                         {line.keterangan}
                       </Text>
-                      <Text className="w-[125px] text-xs font-mono text-right font-semibold">
+                      <Text className="w-[135px] text-xs font-mono text-right font-semibold pr-2">
                         {(line.debit ?? 0) > 0 ? rupiah(line.debit) : "-"}
                       </Text>
-                      <Text className="w-[125px] text-xs font-mono text-right font-semibold text-info">
+                      <Text className="w-[135px] text-xs font-mono text-right font-semibold text-info pr-2">
                         {(line.kredit ?? 0) > 0 ? rupiah(line.kredit) : "-"}
                       </Text>
-                    </View>
+                      <View className="w-[72px] flex-row items-center justify-center gap-1.5">
+                        <Pressable
+                          onPress={(event) => {
+                            event.stopPropagation?.();
+                            setSelectedLine(line);
+                          }}
+                          hitSlop={8}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Detail jurnal ${line.journalNo}`}
+                          className="p-1 rounded-md hover:bg-primary/10 active:opacity-70"
+                        >
+                          <Eye size={13} color={colors.primary} />
+                        </Pressable>
+                        {line.manualJournalId && onDeleteManualJournal ? (
+                          <Pressable
+                            onPress={(event) => {
+                              event.stopPropagation?.();
+                              onDeleteManualJournal({
+                                id: line.manualJournalId!,
+                                journalNo: line.journalNo,
+                                keterangan: line.keterangan,
+                              });
+                            }}
+                            hitSlop={8}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Hapus jurnal ${line.journalNo}`}
+                            className="p-1 rounded-md hover:bg-danger/10 active:opacity-70"
+                          >
+                            <Trash2 size={13} color={colors.danger} />
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </Pressable>
                   );
                 })
               )}
@@ -274,6 +377,15 @@ export function JournalTab({
           )}
         </View>
       </Panel>
+
+      <JournalEntryDetailDialog
+        open={selectedLine !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedLine(null);
+        }}
+        line={selectedLine}
+        allLines={allJournalLines}
+      />
     </View>
   );
 }

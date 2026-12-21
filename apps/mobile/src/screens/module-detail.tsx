@@ -1,15 +1,29 @@
 import * as React from "react";
 import { View, Pressable } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Check, ChevronDown, Trash2 } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { EmptyState, FormField, InfoGrid, PageHeader, Panel, Timeline, Cell } from "@/components/taska/basics";
-import { ApprovalBar, ConfirmDialog, DatePicker, SearchableSelect, MultiSelect, getDynamicOptions, formatThousands, QuickAddCustomerDialog, QuickAddSupplierDialog } from "@/components/taska/dialogs";
-import { DocumentViewerList } from "@/components/taska/document-viewer";
-import { StatusBadge } from "@/components/taska/status-badge";
+import { EmptyState, FormField, InfoGrid, PageHeader, Panel, Timeline, Cell } from "@/components/akuntra/basics";
+import { ApprovalBar, ConfirmDialog, DatePicker, SearchableSelect, MultiSelect, getDynamicOptions, formatThousands, QuickAddCustomerDialog, QuickAddSupplierDialog, QuickAddDealTypeDialog } from "@/components/akuntra/dialogs";
+import {
+  CustomerSelect,
+  LeadSelect,
+  ProjectSelect,
+  QuotationSelect,
+  PoClientSelect,
+  SurveySelect,
+  PocSelect,
+  VisitSelect,
+  MaintenanceSelect,
+} from "@/components/akuntra/document-select";
+import { SupplierSelect } from "@/components/akuntra/supplier-select";
+import { DocumentViewerList } from "@/components/akuntra/document-viewer";
+import { StatusBadge } from "@/components/akuntra/status-badge";
 import { ModuleExtras } from "@/screens/module-extras";
+import { getKasBankAccounts } from "@/lib/accounting";
 import { downloadQuotationTemplate } from "@/modules/quotation/quotation-files";
 import { QuotationPpnField } from "@/modules/quotation/quotation-ppn-field";
 import { QuotationPphField } from "@/modules/quotation/quotation-pph-field";
@@ -30,7 +44,7 @@ import { colors } from "@/tokens";
 import { cn } from "@/lib/utils";
 import { api } from "@/services/api";
 import { PATHS, adaptRow, toEnum } from "@/services/adapters";
-import { FileUploader, type FileUploaderHandle } from "@/components/taska/file-uploader";
+import { FileUploader, type FileUploaderHandle } from "@/components/akuntra/file-uploader";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { rupiah } from "@/lib/format";
@@ -49,16 +63,27 @@ function get30DaysLaterIso(): string {
 
 export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string }) {
   const router = useRouter();
-  const { data, user, addRow, patchRow, deleteRow, setStatus, history, loadHistory, approvals, decide, toast } = useApp();
+  const { data, user, addRow, patchRow, deleteRow, setStatus, history, loadHistory, approvals, decide, toast, can: serverCan, isPackageEnabled } = useApp();
   const { bp, isMobile } = useBreakpoint();
+  const insets = useSafeAreaInsets();
   const def = MODULES[moduleKey];
   const rowFromStore = data[moduleKey]?.find((r: { id: string }) => r.id === id);
   const [remoteRow, setRemoteRow] = React.useState<Row | null>(null);
 
   const [refreshIndex, setRefreshIndex] = React.useState(0);
-  const handleRefresh = React.useCallback(() => {
+  const handleRefresh = React.useCallback(async () => {
     setRefreshIndex((i) => i + 1);
-  }, []);
+    const path = PATHS[moduleKey];
+    if (!path || !id || String(id).startsWith("offline-")) return;
+    try {
+      const res = await api<any>("GET", `${path}/${id}`);
+      if (res) {
+        const adapted = adaptRow(moduleKey, res);
+        setRemoteRow(adapted);
+      }
+    } catch {}
+    void loadHistory(moduleKey, id);
+  }, [moduleKey, id, loadHistory]);
 
   React.useEffect(() => {
     if (moduleKey && id && !String(id).startsWith("offline-")) {
@@ -80,40 +105,47 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
     return () => {
       active = false;
     };
-  }, [moduleKey, id, refreshIndex]);
+  }, [moduleKey, id, refreshIndex, rowFromStore]);
 
   const row = React.useMemo(() => {
-    return remoteRow ? { ...remoteRow, ...rowFromStore } : rowFromStore;
-  }, [remoteRow, rowFromStore]);
+    if (!remoteRow) return rowFromStore;
+    if (!rowFromStore) return remoteRow;
+    return {
+      ...remoteRow,
+      ...rowFromStore,
+      items: Array.isArray(rowFromStore.items) && rowFromStore.items.length > 0 ? rowFromStore.items : (remoteRow.items ?? rowFromStore.items),
+      _payments: Array.isArray(rowFromStore._payments) && rowFromStore._payments.length > 0 ? rowFromStore._payments : (remoteRow._payments ?? rowFromStore._payments),
+      _followUps: Array.isArray(rowFromStore._followUps) && rowFromStore._followUps.length > 0 ? rowFromStore._followUps : (remoteRow._followUps ?? rowFromStore._followUps),
+      files: Array.isArray(rowFromStore.files) && rowFromStore.files.length > 0 ? rowFromStore.files : (remoteRow.files ?? rowFromStore.files),
+      versions: Array.isArray(remoteRow.versions) && remoteRow.versions.length > 0 ? remoteRow.versions : rowFromStore.versions,
+      ...(rowFromStore.status ? { status: rowFromStore.status, rawStatus: toEnum(moduleKey, rowFromStore.status) || rowFromStore.status } : {}),
+    };
+  }, [remoteRow, rowFromStore, moduleKey]);
   const lostReasons: string[] = (data.lostReasons ?? []).map((r: any) => String(r.nama)).filter(Boolean);
   const [menu, setMenu] = React.useState(false);
+  const [infoFormOpen, setInfoFormOpen] = React.useState(false);
   const [pending, setPending] = React.useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const kasBankOptions = React.useMemo(() => getKasBankAccounts(), []);
   const [approveExpenseOpen, setApproveExpenseOpen] = React.useState(false);
   const [rejectExpenseOpen, setRejectExpenseOpen] = React.useState(false);
   const [expenseTransferNote, setExpenseTransferNote] = React.useState("");
-  const [expenseFundSource, setExpenseFundSource] = React.useState<string>("Kas Kecil");
+  const [expenseAdminFee, setExpenseAdminFee] = React.useState("");
+  const [expenseFundSource, setExpenseFundSource] = React.useState<string>(() => {
+    return kasBankOptions[0]?.code || "1000.02";
+  });
   const [submittingExpense, setSubmittingExpense] = React.useState(false);
   const expenseFileHandle = React.useRef<FileUploaderHandle | null>(null);
   const [deliveryDocOpen, setDeliveryDocOpen] = React.useState(false);
   const [deliveryDocFileId, setDeliveryDocFileId] = React.useState<number | null>(null);
+  const [deliveryDocHasFile, setDeliveryDocHasFile] = React.useState(false);
+  const deliveryDocFileHandle = React.useRef<FileUploaderHandle | null>(null);
   const [deliveryDocReport, setDeliveryDocReport] = React.useState("");
   const [deliveryDocTargetStatus, setDeliveryDocTargetStatus] = React.useState<"Dikirim" | "Diterima">("Dikirim");
   const [submittingDeliveryDoc, setSubmittingDeliveryDoc] = React.useState(false);
   const [quickCustomerKey, setQuickCustomerKey] = React.useState<string | null>(null);
   const [quickSupplierKey, setQuickSupplierKey] = React.useState<string | null>(null);
-
-  React.useEffect(() => {
-    if (approveExpenseOpen) {
-      if (row?.paymentMethod && /bank/i.test(String(row.paymentMethod))) {
-        setExpenseFundSource("Bank");
-      } else if (row?.paymentMethod && /kas/i.test(String(row.paymentMethod))) {
-        setExpenseFundSource("Kas Kecil");
-      } else {
-        setExpenseFundSource("Kas Kecil");
-      }
-    }
-  }, [approveExpenseOpen, row?.paymentMethod]);
+  const [quickDealTypeKey, setQuickDealTypeKey] = React.useState<string | null>(null);
 
   const editableFields: CreateField[] = React.useMemo(() => {
     if (!def) return [];
@@ -135,10 +167,18 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
     if (!def || moduleKey === "poc-reports") return [];
     return def.fields.filter((f) => {
       if (editableKeySet.has(f.key) || f.key === def.statusKey) return false;
+      if (moduleKey === "purchase-requests" && (f.key === "item" || f.key === "estimasi")) return false;
       if (moduleKey === "suppliers" && (f.key === "tagSummary" || f.key === "tagInput" || f.key === "tags")) return false;
+      if (
+        ["supplier-pos", "purchase-requests", "receiving", "delivery-notes", "products", "stock", "opname", "damage-reports"].includes(moduleKey) &&
+        !serverCan(moduleKey, "P") &&
+        f.fmt === "rupiah"
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [def, editableKeySet, moduleKey]);
+  }, [def, editableKeySet, moduleKey, serverCan]);
 
   const getInitialFieldValue = React.useCallback(
     (f: CreateField, r: Row) => {
@@ -147,8 +187,8 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
       if (moduleKey === "supplier-pos" && f.key === "item" && rawVal) {
         rawVal = String(rawVal).replace(/\s*x\s*\d+.*$/, "").trim();
       }
-      if (moduleKey === "expenses" && (f.key === "pocReport" || f.key === "poc")) {
-        const pId = r.pocReportId;
+      if (f.key === "pocReport" || f.key === "poc" || f.key === "pocId" || f.key === "pocReportId") {
+        const pId = r.pocReportId ?? r.pocId;
         const pocList = (data?.["poc-reports"] ?? []);
         const match = pocList.find(
           (p: any) =>
@@ -163,19 +203,90 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
           return `POC ${match.nomor || match.number} - ${match.judul || match.title}`;
         }
       }
-      if (moduleKey === "expenses" && f.key === "survey" && r.surveyId != null) {
-        const match = (data?.surveys ?? []).find((s: any) => String(s.id) === String(r.surveyId));
+      if (f.key === "survey" || f.key === "surveyId") {
+        const sId = r.surveyId;
+        const match = (data?.surveys ?? []).find(
+          (s: any) =>
+            (sId != null && String(s.id) === String(sId)) ||
+            (rawVal && rawVal !== "-" && (
+              String(s.id) === String(rawVal) ||
+              `Survey #${s.id} - ${s.lead || s.customer || s.lokasi || "Survey"}` === rawVal
+            ))
+        );
         if (match) {
           return `Survey #${match.id} - ${match.lead || match.customer || match.lokasi || "Survey"}`;
         }
       }
-      if (moduleKey === "expenses" && f.key === "project" && r.projectId != null) {
-        const match = (data?.projects ?? []).find((p: any) => String(p.id) === String(r.projectId));
+      if (f.key === "project" || f.key === "projectId") {
+        const pId = r.projectId;
+        const match = (data?.projects ?? []).find(
+          (p: any) => (pId != null && String(p.id) === String(pId)) || (rawVal && rawVal !== "-" && (p.nama === rawVal || p.name === rawVal))
+        );
         if (match) {
-          return String(match.nama);
+          return String(match.nama || match.name);
         }
       }
-      if (f.key === "lead") {
+      if (f.key === "penawaran" || f.key === "quotation" || f.key === "quotationId") {
+        const qId = r.quotationId;
+        const match = (data?.quotations ?? []).find(
+          (q: any) =>
+            (qId != null && String(q.id) === String(qId)) ||
+            (rawVal && rawVal !== "-" && (
+              q.nomor === rawVal ||
+              q.number === rawVal ||
+              `${q.nomor} - ${q.customer || "-"} - ${q.lead || q.nama || "-"}` === rawVal
+            ))
+        );
+        if (match) {
+          return `${match.nomor || match.number} - ${match.customer || "-"} - ${match.lead || match.nama || "-"}`;
+        }
+      }
+      if (f.key === "po" || f.key === "clientPo" || f.key === "clientPoId") {
+        const poId = r.clientPoId;
+        const match = (data?.["po-client"] ?? []).find(
+          (p: any) =>
+            (poId != null && String(p.id) === String(poId)) ||
+            (rawVal && rawVal !== "-" && (
+              p.nomor === rawVal ||
+              p.nomorPoClient === rawVal ||
+              p.number === rawVal
+            ))
+        );
+        if (match) {
+          return match.nomor || match.number || match.nomorPoClient || "";
+        }
+      }
+      if (f.key === "visitReport" || f.key === "visit" || f.key === "visitId" || f.key === "visitReportId") {
+        const vId = r.visitReportId ?? r.visitId;
+        const match = (data?.["visit-reports"] ?? []).find(
+          (v: any) =>
+            (vId != null && String(v.id) === String(vId)) ||
+            (rawVal && rawVal !== "-" && (
+              v.nomor === rawVal ||
+              v.number === rawVal ||
+              `VISIT ${v.nomor || v.number} - ${v.judul || v.title}` === rawVal
+            ))
+        );
+        if (match) {
+          return `VISIT ${match.nomor || match.number} - ${match.judul || match.title}`;
+        }
+      }
+      if (f.key === "maintenanceReport" || f.key === "maintenance" || f.key === "maintenanceId" || f.key === "maintenanceReportId") {
+        const mId = r.maintenanceReportId ?? r.maintenanceId;
+        const match = (data?.["maintenance-reports"] ?? []).find(
+          (m: any) =>
+            (mId != null && String(m.id) === String(mId)) ||
+            (rawVal && rawVal !== "-" && (
+              m.nomor === rawVal ||
+              m.number === rawVal ||
+              `MTN ${m.nomor || m.number} - ${m.judul || m.title}` === rawVal
+            ))
+        );
+        if (match) {
+          return `MTN ${match.nomor || match.number} - ${match.judul || match.title}`;
+        }
+      }
+      if (f.key === "lead" || f.key === "leadId") {
         const lId = r.leadId;
         const match = (data?.leads ?? []).find(
           (l: any) =>
@@ -247,7 +358,8 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
     const rowItems = Array.isArray(row.items) ? row.items : [];
     const itemPph = rowItems.reduce((acc: number, it: any) => acc + calcItemPph(it), 0);
     const pph = rowItems.length > 0 ? itemPph : Math.round(dpp * pphRateFor(pphMode));
-    const total = Math.max(0, (isInclude ? amt : amt + ppn) - pph);
+    // Tagihan = DPP + PPN; PPh dipotong customer saat membayar.
+    const total = isInclude ? amt : amt + ppn;
     return { amt, dpp, ppn, pph, total };
   }, [moduleKey, edits, row, quotationPpnMode, quotationPphMode]);
 
@@ -274,7 +386,7 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
 
   const isFinanceOrBos = ["finance", "bos", "super_admin", "admin"].includes(user?.role ?? "");
   const isReporter = !row?.reporterId || String(row?.reporterId) === String(user?.id) || row?.pelapor === user?.name;
-  const canEditExpense = isFinanceOrBos || (["sales", "procurement", "admin", "pm", "teknisi", "se", "gudang"].includes(user?.role ?? "") && isReporter && row?.status !== "Dibayar");
+  const canEditExpense = isFinanceOrBos || (serverCan("expenses", "U") && isReporter && row?.status !== "Dibayar");
   const canEdit = moduleKey === "expenses"
     ? canEditExpense
     : moduleKey === "invoices"
@@ -283,9 +395,15 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
     ? isFinanceOrBos || ["procurement", "gudang"].includes(user?.role ?? "")
     : moduleKey === "receiving"
     ? isFinanceOrBos || ["gudang", "procurement"].includes(user?.role ?? "")
+    : moduleKey === "leads"
+    ? serverCan("leads", "U")
     : true;
   const canDelete =
-    user?.role === "super_admin"
+    serverCan(moduleKey, "U") === false
+      ? false
+      : moduleKey === "leads"
+      ? serverCan("leads", "A")
+      : user?.role === "super_admin"
       ? true
       : moduleKey === "expenses"
       ? isFinanceOrBos || (["sales", "procurement", "admin", "pm", "teknisi", "se", "gudang"].includes(user?.role ?? "") && isReporter && row?.status !== "Dibayar")
@@ -303,6 +421,12 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
       (moduleKey === "quotations" || moduleKey === "invoices") &&
       (("ppnMode" in edits && edits.ppnMode !== initialQuotationPpnMode) ||
         ("pphMode" in edits && edits.pphMode !== initialQuotationPphMode))
+    )
+      return true;
+    if (
+      moduleKey === "expenses" &&
+      "paidAccountCode" in edits &&
+      String(edits.paidAccountCode ?? "") !== String(row.paidAccountCode ?? "")
     )
       return true;
     return editableFields.some((f) => {
@@ -325,7 +449,7 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
 
   const floatingStyle = React.useMemo<any>(() => {
     const left = isMobile ? 0 : bp === "tablet" ? 76 : 256;
-    const bottom = isMobile ? 64 : 0;
+    const bottom = isMobile ? 64 + insets.bottom : 0;
     return {
       position: "absolute",
       left,
@@ -333,7 +457,7 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
       bottom,
       zIndex: 9999,
     };
-  }, [isMobile, bp]);
+  }, [isMobile, bp, insets.bottom]);
 
   function handleReset() {
     setEdits({});
@@ -422,10 +546,29 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
       patch.supplier = cleanSupp;
     }
 
+    if (edits.leadId !== undefined) patch.leadId = edits.leadId;
+    if (edits.projectId !== undefined) patch.projectId = edits.projectId;
+    if (edits.quotationId !== undefined) patch.quotationId = edits.quotationId;
+    if (edits.clientPoId !== undefined) patch.clientPoId = edits.clientPoId;
+    if (edits.surveyId !== undefined) patch.surveyId = edits.surveyId;
+    if (edits.pocReportId !== undefined) patch.pocReportId = edits.pocReportId;
+    if (edits.visitReportId !== undefined) patch.visitReportId = edits.visitReportId;
+    if (edits.maintenanceReportId !== undefined) patch.maintenanceReportId = edits.maintenanceReportId;
+    if (moduleKey === "expenses" && edits.paidAccountCode !== undefined) {
+      patch.paidAccountCode = edits.paidAccountCode;
+      const acc = kasBankOptions.find((o) => o.code === edits.paidAccountCode);
+      if (acc) {
+        patch.paymentMethod =
+          acc.code === "1000.01" || /kas/i.test(acc.rawName) ? "Kas Kecil" : "Transfer Bank";
+      }
+    }
+
     setSaving(true);
     try {
-      await patchRow(moduleKey, id, patch);
+      const ok = await patchRow(moduleKey, id, patch);
+      if (!ok) return;
       setEdits({});
+      if (moduleKey === "surveys") setInfoFormOpen(false);
       toast(`${def.singular} berhasil disimpan`);
       const path = PATHS[moduleKey];
       if (path) {
@@ -462,6 +605,8 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
     approval.canApprove !== false &&
     (moduleKey !== "opname" ||
       user?.role === "procurement" ||
+      user?.role === "finance" ||
+      user?.role === "bos" ||
       user?.role === "super_admin" ||
       user?.role === "admin");
   const isExpenseFinanceActionable = moduleKey === "expenses" && isFinanceOrBos && status !== "Ditolak" && status !== "Dibayar";
@@ -469,40 +614,87 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
   function pick(s: string) {
     setMenu(false);
     if (s === status) return;
+    if (
+      moduleKey === "invoices" &&
+      s === "Lunas" &&
+      Number(row?.total || 0) > 0 &&
+      Number(row?.terbayar || 0) < Number(row?.total || 0)
+    ) {
+      setInvoicePayOpen(true);
+      return;
+    }
+    if (
+      moduleKey === "expenses" &&
+      s === "Dibayar" &&
+      row?.fundingSource !== "PETTY_CASH"
+    ) {
+      const defaultAcc =
+        (row?.paidAccountCode && kasBankOptions.find((o) => o.code === row.paidAccountCode)) ||
+        (row?.paymentMethod && /kas/i.test(String(row.paymentMethod))
+          ? kasBankOptions.find((o) => o.code === "1000.01" || /kas/i.test(o.rawName))
+          : kasBankOptions.find((o) => o.code === "1000.02" || /bank|mandiri/i.test(o.rawName))) ||
+        kasBankOptions[0];
+      setExpenseFundSource(defaultAcc?.code || "1000.02");
+      setApproveExpenseOpen(true);
+      return;
+    }
+    if (moduleKey === "delivery-notes" && s === "Diterima") {
+      const hasProof = row?.scanFileId || row?.fileId || row?.signedFileId;
+      if (!hasProof) {
+        toast("Bukti tanda terima / scan surat jalan bertanda tangan wajib dilampirkan sebelum status dapat diubah menjadi Diterima", "danger");
+        setDeliveryDocTargetStatus("Diterima");
+        setDeliveryDocOpen(true);
+        return;
+      }
+    }
     if (def?.confirmStatuses?.includes(s)) setPending(s);
     else void setStatus(moduleKey, id, s).then(() => handleRefresh());
   }
 
   async function run(a: ModuleAction) {
     if (a.label === "Minta survey") {
-      addRow("surveys", {
+      // Status awal ditentukan server (Sales -> Diminta). Server menolak bila lead masih punya survey aktif.
+      const created = await addRow("surveys", {
         lead: row.nama,
+        leadId: row.id,
         lokasi: row.perusahaan || "Lokasi Klien",
         jadwal: getTodayIso(),
-        se: data.users?.find((u: any) => u.role === "se")?.nama || "Andi Pratama",
-        status: "Terjadwal",
+        se: data.users?.find((u: any) => u.role === "se")?.nama || undefined,
       });
-    } else if (a.label === "Jadikan project") {
+      if (created) toast(a.toast || "Permintaan survey dikirim");
+      return;
+    } else if (a.label === "Jadikan proyek") {
       const custName = row.perusahaan || row.customer || "Klien";
       const projName = row.nama
         ? row.nama.toLowerCase().startsWith("project")
           ? row.nama
           : `Project ${row.nama}`
         : `Project ${custName}`;
-      addRow("projects", {
+      const created = await addRow("projects", {
         nama: projName,
         customer: custName,
         perusahaan: custName,
         customerId: row.customerId,
         quotationId: leadQuotation?.id ? Number(leadQuotation.id) : undefined,
         penawaran: leadQuotation?.nomor,
+        lead: row.nama,
+        leadId: row.id,
         jenis: "Customer",
         pm: data.users?.find((u: any) => u.role === "pm")?.nama || "Dimas Prasetyo",
         mulai: getTodayIso(),
         selesai: row.targetSelesai || row.closing || getTodayIso(),
         status: "Berjalan",
       });
-    } else if (a.label === "Buat Sales Order (SO)") {
+      if (created?.id) {
+        toast(a.toast || "Proyek baru berhasil dibuat");
+        if (a.to && row) {
+          router.push(a.to(row) as any);
+        } else {
+          router.push(`/projects/${created.id}` as any);
+        }
+      }
+      return;
+    } else if (a.label === "Buat Pesanan Penjualan (SO)") {
       const matchedQuo =
         leadQuotation ||
         (data.quotations ?? []).find(
@@ -511,7 +703,18 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
             (quot.lead && row.nama && quot.lead.trim().toLowerCase() === row.nama.trim().toLowerCase())
         );
       const quoItems = Array.isArray(matchedQuo?.items) ? matchedQuo.items : [];
-      const amount = Number(matchedQuo?.totalAfterDisc || matchedQuo?.total || row.nilai || 0);
+      const qPpnMode = matchedQuo ? getInitialPpnMode(matchedQuo) : "none";
+      const qPphMode = matchedQuo ? getInitialPphMode(matchedQuo) : "none";
+      const qFin = matchedQuo
+        ? calcQuotationFinancials(
+            matchedQuo.nilai ?? matchedQuo.total ?? 0,
+            matchedQuo.disc ?? matchedQuo.discount ?? 0,
+            qPpnMode,
+            qPphMode,
+            quoItems,
+          )
+        : null;
+      const dppVal = qFin ? qFin.dpp : Number(row.nilai || 0);
       const custName = row.perusahaan || row.customer || matchedQuo?.customer || "-";
 
       const createdSo = await addRow("po-client", {
@@ -519,7 +722,20 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
         customerId: row.customerId ? Number(row.customerId) : matchedQuo?.customerId ? Number(matchedQuo.customerId) : undefined,
         penawaran: matchedQuo?.nomor ? `${matchedQuo.nomor} - ${custName}` : "-",
         quotationId: matchedQuo?.id ? Number(matchedQuo.id) : undefined,
-        nilai: amount,
+        nilai: dppVal,
+        amount: dppVal,
+        ...(qFin
+          ? {
+              discount: qFin.discNum,
+              ppn: qFin.ppn,
+              ppnMode: qPpnMode,
+              tipePpn: ppnModeToTipe(qPpnMode),
+              pph: qFin.pph,
+              pphMode: qPphMode,
+              tipePph: matchedQuo?.tipePph || pphModeToTipe(qPphMode),
+              total: qFin.totalAfterDisc,
+            }
+          : {}),
         tanggal: getTodayIso(),
         catatan: `[lead:${row.id}] Dibuat dari Lead: ${row.nama}${row.need ? ` — ${row.need}` : ""}`,
         items: quoItems,
@@ -527,13 +743,13 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
       });
 
       if (createdSo?.id) {
-        toast("Sales Order (SO) berhasil dibuat!");
+        toast("Pesanan Penjualan (SO) berhasil dibuat!");
         router.push(`/po-client/${createdSo.id}` as any);
       }
       return;
-    } else if (a.label === "Buat PO supplier") {
+    } else if (a.label === "Buat PO pemasok") {
       const firstSuppId = data.suppliers?.[0]?.id ? String(data.suppliers[0].id) : undefined;
-      const targetSupplier = row.supplier || (data.suppliers?.[0]?.nama ?? "Supplier Utama");
+      const targetSupplier = row.supplier || (data.suppliers?.[0]?.nama ?? "Pemasok Utama");
       const targetSupplierId = row.supplierId || firstSuppId;
 
       const reqItems = Array.isArray(row.items) && row.items.length
@@ -547,7 +763,7 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
         : undefined;
 
       const created = await addRow("supplier-pos", {
-        supplier: targetSupplier !== "-" ? targetSupplier : (data.suppliers?.[0]?.nama ?? "Supplier Utama"),
+        supplier: targetSupplier !== "-" ? targetSupplier : (data.suppliers?.[0]?.nama ?? "Pemasok Utama"),
         supplierId: targetSupplierId,
         request: row.nomor,
         requestId: row.id,
@@ -564,7 +780,7 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
         router.push(`/supplier-pos/${created.id}` as any);
       }
       return;
-    } else if (a.label === "Buat invoice") {
+    } else if (a.label === "Buat faktur") {
       const q = moduleKey === "quotations" ? row : (data.quotations ?? []).find(
         (quot) => (quot.leadId && String(quot.leadId) === String(row.id)) || (quot.lead && quot.lead.toLowerCase() === row.nama?.toLowerCase())
       );
@@ -572,8 +788,7 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
       const proj = (data.projects ?? []).find(
         (p) =>
           (q && p.quotationId && String(p.quotationId) === String(q.id)) ||
-          (row.customerId && p.customerId && String(p.customerId) === String(row.customerId)) ||
-          (p.customer && p.customer.trim().toLowerCase() === custName.trim().toLowerCase())
+          (row.id && moduleKey === "leads" && p.leadId && String(p.leadId) === String(row.id))
       );
       let pId = proj ? String(proj.id) : undefined;
       let pName = proj ? proj.nama : undefined;
@@ -625,9 +840,9 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
     } else if (moduleKey === "invoices" && a.label === "Catat pembayaran") {
       setInvoicePayOpen(true);
       return;
-    } else if (moduleKey === "invoices" && a.label === "Kirim ke customer") {
+    } else if (moduleKey === "invoices" && a.label === "Kirim ke pelanggan") {
       await setStatus("invoices", id, "Terkirim");
-      toast("Invoice berhasil dikirim ke customer");
+      toast("Faktur berhasil dikirim ke pelanggan");
       handleRefresh();
       return;
     } else if (moduleKey === "delivery-notes" && (a.label.toLowerCase().includes("upload") || a.label.toLowerCase().includes("laporan") || a.label.toLowerCase().includes("surat jalan"))) {
@@ -644,12 +859,16 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
     if (a.to && row) router.push(a.to(row) as any);
   }
 
-  const canOfferLead = ["Qualification", "Proposal", "Negotiation"].includes(String(row.status));
   const filteredActions = (def.actions ?? []).filter((a) => {
     if (isLead) {
-      if (a.label === "Download template penawaran" && !canOfferLead) return false;
-      if (a.label === "Jadikan project" && row.status === "Lost") return false;
-      if (a.label === "Buat Sales Order (SO)" && row.status === "Lost") return false;
+      // Template penawaran, Jadikan proyek & Buat SO ada di panel masing-masing (LeadExtras) sesuai status & hak akses.
+      // Di header hanya tersisa "Minta survey" untuk prospek yang masih berjalan.
+      // Survey ulang baru boleh diminta setelah survey sebelumnya Selesai / Dibatalkan.
+      const isOpenLead = row.status !== "Won" && row.status !== "Lost";
+      const hasActiveSurvey = (data.surveys ?? []).some(
+        (s: Row) => String(s.leadId) === String(row.id) && !["Selesai", "Dibatalkan"].includes(String(s.status)),
+      );
+      return a.label === "Minta survey" && isOpenLead && !hasActiveSurvey && serverCan("surveys", "C");
     }
     if (moduleKey === "invoices") {
       const rawStatusUpper = String(row.rawStatus || "").toUpperCase();
@@ -658,15 +877,16 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
         const isPaid = row.status === "Lunas" || rawStatusUpper === "PAID" || (row.total > 0 && row.terbayar >= row.total);
         if (!isSent || isPaid || row.status === "Batal" || row.status === "Dibatalkan") return false;
       }
-      if (a.label === "Kirim ke customer") {
+      if (a.label === "Kirim ke pelanggan") {
         if (isSent || row.status === "Batal" || row.status === "Dibatalkan") return false;
       }
     }
-    if (moduleKey === "quotations" && a.label === "Kirim ke customer") {
+    if (moduleKey === "quotations" && a.label === "Kirim ke pelanggan") {
       const st = String(row.status ?? "");
       if (["Terkirim", "Disetujui", "Ditolak", "Kedaluwarsa", "Not Yet"].includes(st)) return false;
     }
-    if (moduleKey === "quotations" && a.label === "Buat invoice") {
+    if (moduleKey === "quotations" && a.label === "Buat faktur") {
+      if (!isPackageEnabled("finance")) return false;
       const isFinanceOrAdmin = ["finance", "admin", "super_admin", "bos"].includes(
         (user?.role || "").toLowerCase()
       );
@@ -679,18 +899,15 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
       if (qHasInvoice || row.status === "Ditolak" || row.status === "Kedaluwarsa") return false;
     }
     if (moduleKey === "purchase-requests") {
-      if (a.label === "Buat PO supplier") return false;
+      if (a.label === "Buat PO pemasok") return false;
       if (a.label === "Teruskan ke Gudang") {
         if (user?.role === "gudang") return false;
         const st = String(row?.rawStatus || (row?.status ? toEnum("purchase-requests", row.status) : "") || "").toUpperCase();
         if (st && st !== "DIAJUKAN") return false;
       }
     }
-    if (moduleKey === "surveys" && a.label === "Laporkan biaya survey") {
-      const st = String(row.status ?? "");
-      const biaya = Number(row.biaya || 0);
-      if (st === "Selesai" || st === "Dibatalkan" || biaya > 0) return false;
-    }
+    // Biaya survey sekarang lewat Petty Cash / "Pakai uang sendiri" di panel survey
+    if (moduleKey === "surveys" && a.label === "Laporkan biaya survey") return false;
     if (moduleKey === "delivery-notes") {
       const st = String(row.status ?? "");
       if (st === "Dibatalkan") return false;
@@ -716,22 +933,40 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
   }
 
   async function handleSaveDeliveryDoc() {
-    if (!deliveryDocFileId && !deliveryDocReport.trim()) {
+    let finalFid = deliveryDocFileId;
+    if (deliveryDocFileHandle.current?.hasStaged()) {
+      finalFid = await deliveryDocFileHandle.current.flush();
+    }
+    const targetStatus = deliveryDocTargetStatus === "Diterima" ? "Diterima" : "Dikirim";
+
+    if (targetStatus === "Diterima" && !finalFid && !row?.scanFileId && !row?.fileId && !row?.signedFileId) {
+      toast("Bukti tanda terima / scan surat jalan bertanda tangan wajib dilampirkan untuk status Diterima", "danger");
+      return;
+    }
+
+    if (!deliveryDocHasFile && !finalFid && !row?.scanFileId && !row?.fileId && !deliveryDocReport.trim()) {
       toast("Lampirkan file surat jalan / bukti pengiriman atau isi laporan terlebih dahulu", "danger");
       return;
     }
     setSubmittingDeliveryDoc(true);
     try {
       const patchPayload: Record<string, any> = {};
-      if (deliveryDocFileId) {
-        patchPayload.scanFileId = deliveryDocFileId;
-        patchPayload.fileId = deliveryDocFileId;
+      if (finalFid) {
+        const oldFid = row.scanFileId || row.fileId;
+        patchPayload.scanFileId = finalFid;
+        patchPayload.fileId = finalFid;
+        if (oldFid && Number(oldFid) !== Number(finalFid)) {
+          void api("DELETE", `/files/${oldFid}`).catch(() => {});
+        }
       }
       if (deliveryDocReport.trim()) {
         patchPayload.reportText = deliveryDocReport.trim();
       }
       if (Object.keys(patchPayload).length > 0) {
-        await patchRow("delivery-notes", id, patchPayload).catch(() => {});
+        const patchOk = await patchRow("delivery-notes", id, patchPayload);
+        if (!patchOk) {
+          return;
+        }
       }
 
       const hasGoods = row.withGoods !== undefined ? Boolean(row.withGoods) : (row.barang && row.barang !== "-");
@@ -755,15 +990,18 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
         });
       }
 
-      const targetStatus = deliveryDocTargetStatus === "Diterima" ? "Diterima" : "Dikirim";
-      await setStatus("delivery-notes", id, targetStatus);
+      const statusOk = await setStatus("delivery-notes", id, targetStatus, undefined, finalFid ? { scanFileId: finalFid } : undefined);
+      if (!statusOk) {
+        return;
+      }
 
       if (deliveryDocFileId) {
         const matchedSo = (data["po-client"] ?? []).find(
           (so: Row) =>
-            (so.nomor && String(row.alasan || "").includes(so.nomor)) ||
-            (so.nomorSo && so.nomorSo !== "-" && String(row.alasan || "").includes(so.nomorSo)) ||
-            (so.customer && so.customer !== "-" && String(row.tujuan || "").toLowerCase().includes(String(so.customer).toLowerCase()))
+            (row.soId && String(so.id) === String(row.soId)) ||
+            (row.clientPoId && String(so.id) === String(row.clientPoId)) ||
+            (so.id && String(row.alasan || "").includes(`[so:${so.id}]`)) ||
+            (so.nomorSo && so.nomorSo !== "-" && String(row.alasan || "").includes(so.nomorSo))
         );
         if (matchedSo?.id) {
           await patchRow("po-client", matchedSo.id, { doFileId: deliveryDocFileId }).catch(() => {});
@@ -796,21 +1034,27 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
         action={
           <>
             {canDelete ? (
-              <Button variant="outline" onPress={() => setDeleteOpen(true)}>
-                <Trash2 size={15} color={colors.danger} />
-                <Text className="text-danger">Hapus</Text>
+              <Button size="sm" variant="outline" onPress={() => setDeleteOpen(true)} className="h-9 gap-1.5">
+                <Trash2 size={14} color={colors.danger} />
+                <Text className="text-xs text-danger font-medium">Hapus</Text>
               </Button>
             ) : null}
-            {def.statuses.length > 1 && !(isLead && (user?.role === "bos" || user?.role === "admin")) ? (
-              <Button variant="outline" onPress={() => setMenu(true)}>
-                <Text>Ubah status</Text>
-                <ChevronDown size={16} color={colors.text} />
+            {def.statuses.length > 1 && !(isLead && !serverCan("leads", "U")) ? (
+              <Button size="sm" variant="outline" onPress={() => setMenu(true)} className="h-9 gap-1.5">
+                <Text className="text-xs font-medium">Ubah status</Text>
+                <ChevronDown size={14} color={colors.text} />
               </Button>
             ) : null}
             {secondary.map((a) => (
-              <Button key={a.label} variant="outline" onPress={() => handlePrimaryAction(a)}><Text>{a.label}</Text></Button>
+              <Button key={a.label} size="sm" variant="outline" onPress={() => handlePrimaryAction(a)} className="h-9">
+                <Text className="text-xs font-medium">{a.label}</Text>
+              </Button>
             ))}
-            {primary ? <Button onPress={() => handlePrimaryAction(primary)}><Text>{primary.label}</Text></Button> : null}
+            {primary ? (
+              <Button size="sm" onPress={() => handlePrimaryAction(primary)} className="h-9">
+                <Text className="text-xs font-semibold text-white">{primary.label}</Text>
+              </Button>
+            ) : null}
           </>
         }
       />
@@ -821,10 +1065,12 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
             <View className="flex-row items-center justify-between flex-wrap gap-3">
               <View className="gap-1 flex-1 min-w-[200px]">
                 <Text className="text-sm font-semibold text-foreground">
-                  Persetujuan & Reimbursement Finance
+                  {row?.fundingSource === "PETTY_CASH" ? "Verifikasi Pemakaian Petty Cash" : "Persetujuan & Reimbursement Finance"}
                 </Text>
                 <Text className="text-xs text-muted-foreground">
-                  {status === "Disetujui"
+                  {row?.fundingSource === "PETTY_CASH"
+                    ? "Dibayar dari saldo petty cash karyawan. Cek nota, lalu verifikasi — saldo petty cash karyawan langsung berkurang, tanpa kas keluar lagi."
+                    : status === "Disetujui"
                     ? "Pengeluaran sudah disetujui. Silakan selesaikan pembayaran dan lampirkan bukti transfer reimbursement."
                     : "Periksa bukti nota pengeluaran dan tentukan persetujuan atau pembayaran reimbursement."}
                 </Text>
@@ -833,10 +1079,33 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
                 <Button variant="outline" onPress={() => setRejectExpenseOpen(true)}>
                   <Text className="text-danger font-medium">Tolak</Text>
                 </Button>
-                <Button onPress={() => setApproveExpenseOpen(true)}>
-                  <Check size={15} color={colors.background} className="mr-1.5" />
-                  <Text>Setujui & Bayar</Text>
-                </Button>
+                {row?.fundingSource === "PETTY_CASH" ? (
+                  <Button
+                    onPress={async () => {
+                      await setStatus("expenses", id, "Disetujui");
+                      await handleRefresh();
+                    }}
+                  >
+                    <Check size={15} color={colors.background} className="mr-1.5" />
+                    <Text>Verifikasi</Text>
+                  </Button>
+                ) : (
+                  <Button
+                    onPress={() => {
+                      const defaultAcc =
+                        (row?.paidAccountCode && kasBankOptions.find((o) => o.code === row.paidAccountCode)) ||
+                        (row?.paymentMethod && /kas/i.test(String(row.paymentMethod))
+                          ? kasBankOptions.find((o) => o.code === "1000.01" || /kas/i.test(o.rawName))
+                          : kasBankOptions.find((o) => o.code === "1000.02" || /bank|mandiri/i.test(o.rawName))) ||
+                        kasBankOptions[0];
+                      setExpenseFundSource(defaultAcc?.code || "1000.02");
+                      setApproveExpenseOpen(true);
+                    }}
+                  >
+                    <Check size={15} color={colors.background} className="mr-1.5" />
+                    <Text>Setujui & Bayar</Text>
+                  </Button>
+                )}
               </View>
             </View>
           </View>
@@ -848,15 +1117,36 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
                 ? `${approval!.nilai} SKU selisih`
                 : moduleKey === "surveys"
                 ? "Persetujuan Permintaan Survey"
+                : moduleKey === "delivery-notes"
+                ? "Persetujuan Surat Jalan"
                 : undefined
             }
             financeOk={(approval as any).financeOk}
-            onApprove={() => decide(approval!.id, "Disetujui")}
-            onReject={(r) => decide(approval!.id, "Ditolak", r)}
+            onApprove={async () => {
+              await decide(approval!.id, "Disetujui");
+              await handleRefresh();
+            }}
+            onReject={async (r) => {
+              await decide(approval!.id, "Ditolak", r);
+              await handleRefresh();
+            }}
           />
         ) : null}
 
-        {!canEdit ? (
+        {moduleKey === "purchase-requests" || moduleKey === "delivery-notes" ? (
+          <ModuleExtras
+            moduleKey={moduleKey}
+            row={row}
+            onRefresh={handleRefresh}
+            invoicePayOpen={invoicePayOpen}
+            onInvoicePayOpenChange={setInvoicePayOpen}
+            onEditInfo={() => setInfoFormOpen((v) => !v)}
+            editInfoOpen={infoFormOpen}
+          />
+        ) : null}
+
+        {/* Survey: saat form edit dibuka, tampil tepat di atas ringkasan agar langsung terlihat tanpa harus scroll ke bawah */}
+        {((moduleKey === "surveys" && !infoFormOpen) || moduleKey === "delivery-notes") && !isDirty ? null : !canEdit ? (
           <Panel
             title="Informasi"
             subtitle={
@@ -869,18 +1159,58 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
           >
             <InfoGrid
               fields={
-                moduleKey === "suppliers"
+                (moduleKey === "suppliers"
                   ? def.fields.filter((f) => f.key !== "tagSummary" && f.key !== "tagInput" && f.key !== "tags")
+                  : moduleKey === "purchase-requests"
+                  ? def.fields.filter((f) => f.key !== "item" && f.key !== "estimasi")
                   : def.fields
+                ).filter((f) =>
+                  ["supplier-pos", "purchase-requests", "receiving", "delivery-notes", "products", "stock", "opname", "damage-reports"].includes(moduleKey) &&
+                  !serverCan(moduleKey, "P")
+                    ? f.fmt !== "rupiah"
+                    : true,
+                )
               }
               row={row}
             />
           </Panel>
         ) : editableFields.length > 0 || readOnlyFields.length > 0 ? (
-          <Panel title="Informasi">
+          <Panel
+            title={moduleKey === "surveys" ? "Ubah Data Survey" : "Informasi"}
+            right={
+              moduleKey === "surveys" ? (
+                <View className="flex-row items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onPress={() => {
+                      setEdits({});
+                      setInfoFormOpen(false);
+                    }}
+                  >
+                    <Text className="text-xs">Tutup</Text>
+                  </Button>
+                  <Button size="sm" disabled={saving || !isDirty} onPress={handleSaveForm}>
+                    <Text className="text-xs font-semibold text-white">{saving ? "Menyimpan..." : "Simpan"}</Text>
+                  </Button>
+                </View>
+              ) : undefined
+            }
+          >
             {readOnlyFields.length > 0 ? (
               <View className="mb-4 p-3 bg-panel/40 rounded-xl border border-border/70 flex-row flex-wrap gap-y-3">
-                {readOnlyFields.map((f) => (
+                {readOnlyFields
+                  .filter(
+                    (f) =>
+                      !(
+                        moduleKey === "expenses" &&
+                        isFinanceOrBos &&
+                        row?.fundingSource !== "PETTY_CASH" &&
+                        !row?.cashAdvanceId &&
+                        f.key === "paymentMethod"
+                      ),
+                  )
+                  .map((f) => (
                   <View key={f.key} className="gap-0.5 pr-4 min-w-[130px] flex-1">
                     <Text className="text-muted-foreground text-[11px] uppercase tracking-wider font-semibold">
                       {f.label}
@@ -892,6 +1222,46 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
             ) : null}
 
             <View className="flex-row flex-wrap -mx-2">
+              {moduleKey === "expenses" &&
+              isFinanceOrBos &&
+              row?.fundingSource !== "PETTY_CASH" &&
+              !row?.cashAdvanceId ? (
+                <View className="px-2 py-2 w-full sm:w-1/2">
+                  <FormField
+                    label="Sumber Kas / Bank (COA)"
+                    hint={
+                      row?.status === "Dibayar"
+                        ? "Mengubah sumber kas otomatis memperbarui jurnal & saldo COA terkait"
+                        : "Akun kas atau bank yang digunakan saat pengeluaran dibayar"
+                    }
+                  >
+                    {(() => {
+                      const currentCode =
+                        edits.paidAccountCode !== undefined
+                          ? String(edits.paidAccountCode)
+                          : String(row.paidAccountCode || "");
+                      const matched =
+                        kasBankOptions.find((o) => o.code === currentCode) ||
+                        (!currentCode && row.paymentMethod && /kas/i.test(String(row.paymentMethod))
+                          ? kasBankOptions.find((o) => o.code === "1000.01" || /kas/i.test(o.rawName))
+                          : undefined);
+                      return (
+                        <SearchableSelect
+                          value={matched?.name || (currentCode ? currentCode : "")}
+                          options={kasBankOptions.map((o) => o.name)}
+                          onChange={(val) => {
+                            const found = kasBankOptions.find((o) => o.name === val || val.includes(o.code));
+                            if (found) {
+                              setEdits((prev) => ({ ...prev, paidAccountCode: found.code }));
+                            }
+                          }}
+                          placeholder="Pilih akun Kas / Bank..."
+                        />
+                      );
+                    })()}
+                  </FormField>
+                </View>
+              ) : null}
               {editableFields.map((f) => {
                 const isFullWidth = f.type === "textarea" || f.type === "multiselect";
                 return (
@@ -956,25 +1326,226 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
                         error={errs[f.key]}
                       >
                         {f.type === "select" ? (
-                          <SearchableSelect
-                            value={getFieldValue(f)}
-                            onAddNew={
-                              (f.key === "customer" || f.key === "perusahaan" || f.key === "customerId" || String(f.label || "").toLowerCase().includes("customer"))
-                                ? () => setQuickCustomerKey(f.key)
-                                : (f.key === "supplier" || f.key === "supplierId" || String(f.label || "").toLowerCase().includes("supplier") || String(f.label || "").toLowerCase().includes("vendor"))
-                                ? () => setQuickSupplierKey(f.key)
-                                : undefined
-                            }
-                            addNewLabel={
-                              (f.key === "supplier" || f.key === "supplierId" || String(f.label || "").toLowerCase().includes("supplier") || String(f.label || "").toLowerCase().includes("vendor"))
-                                ? "+ Tambah Supplier Baru"
-                                : "+ Tambah Customer Baru"
-                            }
-                            onChange={(v) => setFieldValue(f.key, v)}
-                            options={getDynamicOptions(f, data, def.key, fallbackUsers) ?? []}
-                            placeholder={`Pilih ${f.label.toLowerCase()}`}
-                            error={!!errs[f.key]}
-                          />
+                          (f.key === "customer" || f.key === "customerId" || f.key === "perusahaan" || String(f.label || "").toLowerCase() === "customer") ? (
+                            <CustomerSelect
+                              value={getFieldValue(f)}
+                              customerId={edits.customerId ?? row.customerId}
+                              allowClear={!f.required}
+                              placeholder={`Pilih ${f.label.toLowerCase()}...`}
+                              error={!!errs[f.key]}
+                              onAddNew={() => setQuickCustomerKey(f.key)}
+                              addNewLabel="+ Tambah Customer Baru"
+                              onChange={(cust) => {
+                                if (!cust) {
+                                  setFieldValue(f.key, f.required ? "" : "-");
+                                  setFieldValue("customerId", null);
+                                  return;
+                                }
+                                const name = cust.nama || cust.name || cust.company || "";
+                                setFieldValue(f.key, name);
+                                setFieldValue("customerId", cust.id);
+                                const picName = cust.kontak || cust.pic;
+                                if (picName && picName !== "-") {
+                                  setFieldValue("kontak", picName);
+                                }
+                              }}
+                            />
+                          ) : (f.key === "supplier" || f.key === "supplierId" || String(f.label || "").toLowerCase() === "supplier") ? (
+                            <SupplierSelect
+                              value={getFieldValue(f)}
+                              supplierId={edits.supplierId ?? row.supplierId}
+                              allowClear={!f.required}
+                              placeholder={`Pilih ${f.label.toLowerCase()}...`}
+                              error={!!errs[f.key]}
+                              onAddNew={() => setQuickSupplierKey(f.key)}
+                              addNewLabel="+ Tambah Supplier Baru"
+                              onChange={(name, supp) => {
+                                setFieldValue(f.key, name || (f.required ? "" : "-"));
+                                if (supp?.id) setFieldValue("supplierId", supp.id);
+                                if (supp?.payment) setFieldValue("payment", supp.payment);
+                              }}
+                            />
+                          ) : (f.key === "lead" || f.key === "leadId") ? (
+                            <LeadSelect
+                              value={getFieldValue(f)}
+                              leadId={edits.leadId ?? row.leadId}
+                              allowClear={!f.required}
+                              placeholder={`Pilih ${f.label.toLowerCase()}...`}
+                              error={!!errs[f.key]}
+                              onChange={(lead) => {
+                                if (!lead) {
+                                  setFieldValue(f.key, f.required ? "" : "-");
+                                  setFieldValue("leadId", null);
+                                  return;
+                                }
+                                const name = lead.nama || lead.name || "";
+                                const comp = lead.perusahaan || lead.customer || "";
+                                const lbl = comp ? `${name} · ${comp}` : name;
+                                setFieldValue(f.key, lbl);
+                                setFieldValue("leadId", lead.id);
+                                if (lead.customer && (!edits.customer && !row.customer)) {
+                                  setFieldValue("customer", lead.customer);
+                                }
+                              }}
+                            />
+                          ) : (f.key === "project" || f.key === "projectId") ? (
+                            <ProjectSelect
+                              value={getFieldValue(f)}
+                              projectId={edits.projectId ?? row.projectId}
+                              allowClear={!f.required}
+                              placeholder={`Pilih ${f.label.toLowerCase()}...`}
+                              error={!!errs[f.key]}
+                              onChange={(proj) => {
+                                if (!proj) {
+                                  setFieldValue(f.key, f.required ? "" : "-");
+                                  setFieldValue("projectId", null);
+                                  return;
+                                }
+                                setFieldValue(f.key, proj.nama || proj.name || "");
+                                setFieldValue("projectId", proj.id);
+                                if (proj.customer && (!edits.customer && !row.customer)) {
+                                  setFieldValue("customer", proj.customer);
+                                }
+                              }}
+                            />
+                          ) : (f.key === "penawaran" || f.key === "quotation" || f.key === "quotationId") ? (
+                            <QuotationSelect
+                              value={getFieldValue(f)}
+                              quotationId={edits.quotationId ?? row.quotationId}
+                              allowClear={!f.required}
+                              placeholder={`Pilih ${f.label.toLowerCase()}...`}
+                              error={!!errs[f.key]}
+                              onChange={(quote) => {
+                                if (!quote) {
+                                  setFieldValue(f.key, f.required ? "" : "-");
+                                  setFieldValue("quotationId", null);
+                                  return;
+                                }
+                                const lbl = `${quote.nomor || quote.number} - ${quote.customer || "-"} - ${quote.lead || quote.nama || "-"}`;
+                                setFieldValue(f.key, lbl);
+                                setFieldValue("quotationId", quote.id);
+                                if (quote.customer && (!edits.customer && !row.customer)) {
+                                  setFieldValue("customer", quote.customer);
+                                }
+                              }}
+                            />
+                          ) : (f.key === "po" || f.key === "clientPo" || f.key === "clientPoId") ? (
+                            <PoClientSelect
+                              value={getFieldValue(f)}
+                              poId={edits.clientPoId ?? row.clientPoId}
+                              placeholder={`Pilih ${f.label.toLowerCase()}...`}
+                              error={!!errs[f.key]}
+                              onChange={(po) => {
+                                if (!po) {
+                                  setFieldValue(f.key, f.required ? "" : "-");
+                                  setFieldValue("clientPoId", null);
+                                  return;
+                                }
+                                const lbl = po.nomor || po.number || po.nomorPoClient || "";
+                                setFieldValue(f.key, lbl);
+                                setFieldValue("clientPoId", po.id);
+                                if (po.customer && (!edits.customer && !row.customer)) {
+                                  setFieldValue("customer", po.customer);
+                                }
+                              }}
+                            />
+                          ) : (f.key === "survey" || f.key === "surveyId") ? (
+                            <SurveySelect
+                              value={getFieldValue(f)}
+                              surveyId={edits.surveyId ?? row.surveyId}
+                              allowClear={!f.required}
+                              placeholder={`Pilih ${f.label.toLowerCase()}...`}
+                              error={!!errs[f.key]}
+                              onChange={(survey) => {
+                                if (!survey) {
+                                  setFieldValue(f.key, f.required ? "" : "-");
+                                  setFieldValue("surveyId", null);
+                                  return;
+                                }
+                                const lbl = `Survey #${survey.id} - ${survey.lead || survey.customer || survey.lokasi || "Survey"}`;
+                                setFieldValue(f.key, lbl);
+                                setFieldValue("surveyId", survey.id);
+                              }}
+                            />
+                          ) : (f.key === "pocReport" || f.key === "poc" || f.key === "pocId" || f.key === "pocReportId") ? (
+                            <PocSelect
+                              value={getFieldValue(f)}
+                              pocId={edits.pocReportId ?? edits.pocId ?? row.pocReportId ?? row.pocId}
+                              allowClear={!f.required}
+                              placeholder={`Pilih ${f.label.toLowerCase()}...`}
+                              error={!!errs[f.key]}
+                              onChange={(poc) => {
+                                if (!poc) {
+                                  setFieldValue(f.key, f.required ? "" : "-");
+                                  setFieldValue("pocReportId", null);
+                                  return;
+                                }
+                                const lbl = `POC ${poc.nomor || poc.number} - ${poc.judul || poc.title}`;
+                                setFieldValue(f.key, lbl);
+                                setFieldValue("pocReportId", poc.id);
+                              }}
+                            />
+                          ) : (f.key === "visitReport" || f.key === "visit" || f.key === "visitId" || f.key === "visitReportId") ? (
+                            <VisitSelect
+                              value={getFieldValue(f)}
+                              visitId={edits.visitReportId ?? edits.visitId ?? row.visitReportId ?? row.visitId}
+                              allowClear={!f.required}
+                              placeholder={`Pilih ${f.label.toLowerCase()}...`}
+                              error={!!errs[f.key]}
+                              onChange={(visit) => {
+                                if (!visit) {
+                                  setFieldValue(f.key, f.required ? "" : "-");
+                                  setFieldValue("visitReportId", null);
+                                  return;
+                                }
+                                const lbl = `VISIT ${visit.nomor || visit.number} - ${visit.judul || visit.title}`;
+                                setFieldValue(f.key, lbl);
+                                setFieldValue("visitReportId", visit.id);
+                              }}
+                            />
+                          ) : (f.key === "maintenanceReport" || f.key === "maintenance" || f.key === "maintenanceId" || f.key === "maintenanceReportId") ? (
+                            <MaintenanceSelect
+                              value={getFieldValue(f)}
+                              maintenanceId={edits.maintenanceReportId ?? edits.maintenanceId ?? row.maintenanceReportId ?? row.maintenanceId}
+                              allowClear={!f.required}
+                              placeholder={`Pilih ${f.label.toLowerCase()}...`}
+                              error={!!errs[f.key]}
+                              onChange={(m) => {
+                                if (!m) {
+                                  setFieldValue(f.key, f.required ? "" : "-");
+                                  setFieldValue("maintenanceReportId", null);
+                                  return;
+                                }
+                                const lbl = `MTN ${m.nomor || m.number} - ${m.judul || m.title}`;
+                                setFieldValue(f.key, lbl);
+                                setFieldValue("maintenanceReportId", m.id);
+                              }}
+                            />
+                          ) : (
+                            <SearchableSelect
+                              value={getFieldValue(f)}
+                              onAddNew={
+                                (f.key === "customer" || f.key === "perusahaan" || f.key === "customerId" || String(f.label || "").toLowerCase().includes("customer"))
+                                  ? () => setQuickCustomerKey(f.key)
+                                  : (f.key === "supplier" || f.key === "supplierId" || String(f.label || "").toLowerCase().includes("supplier") || String(f.label || "").toLowerCase().includes("vendor"))
+                                  ? () => setQuickSupplierKey(f.key)
+                                  : (f.key === "jenisTransaksi" || f.key === "dealType" || f.key === "transactionType" || String(f.label || "").toLowerCase().includes("jenis transaksi") || String(f.label || "").toLowerCase().includes("peluang"))
+                                  ? () => setQuickDealTypeKey(f.key)
+                                  : undefined
+                              }
+                              addNewLabel={
+                                (f.key === "jenisTransaksi" || f.key === "dealType" || f.key === "transactionType" || String(f.label || "").toLowerCase().includes("jenis transaksi") || String(f.label || "").toLowerCase().includes("peluang"))
+                                  ? "+ Tambah Jenis Transaksi Baru"
+                                  : (f.key === "supplier" || f.key === "supplierId" || String(f.label || "").toLowerCase().includes("supplier") || String(f.label || "").toLowerCase().includes("vendor"))
+                                  ? "+ Tambah Pemasok Baru"
+                                  : "+ Tambah Pelanggan Baru"
+                              }
+                              onChange={(v) => setFieldValue(f.key, v)}
+                              options={getDynamicOptions(f, data, def.key, fallbackUsers) ?? []}
+                              placeholder={`Pilih ${f.label.toLowerCase()}`}
+                              error={!!errs[f.key]}
+                            />
+                          )
                         ) : f.type === "multiselect" ? (
                           <MultiSelect
                             values={(() => {
@@ -1051,11 +1622,26 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
                             placeholder={`Tulis ${f.label.toLowerCase()}`}
                             className={cn(errs[f.key] && "border-danger")}
                           />
+                        ) : moduleKey === "delivery-notes" && f.key === "barang" ? (
+                          <View className="gap-2 p-3 bg-panel/60 rounded-xl border border-border">
+                            <Text className="text-xs text-muted-foreground font-medium">
+                              Barang Fisik & Serial Number
+                            </Text>
+                            <Text className="text-sm font-medium text-foreground">
+                              {row.barang && row.barang !== "-" ? row.barang : "Tanpa barang"}
+                            </Text>
+                            {Array.isArray(row.items) && row.items.length > 0 ? (
+                              <Text className="text-xs text-muted-foreground">
+                                Terdaftar {row.items.length} item barang di surat jalan ini.
+                              </Text>
+                            ) : null}
+                          </View>
                         ) : (
                           <Input
                             value={getFieldValue(f)}
                             onChangeText={(v) => setFieldValue(f.key, v)}
                             placeholder={`Masukkan ${f.label.toLowerCase()}`}
+                            secureTextEntry={f.type === "password"}
                             className={cn(errs[f.key] && "border-danger")}
                           />
                         )}
@@ -1096,16 +1682,20 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
           </Panel>
         ) : null}
 
-        <ModuleExtras
-          moduleKey={moduleKey}
-          row={row}
-          onRefresh={handleRefresh}
-          invoicePayOpen={invoicePayOpen}
-          onInvoicePayOpenChange={setInvoicePayOpen}
-        />
+        {moduleKey !== "purchase-requests" && moduleKey !== "delivery-notes" ? (
+          <ModuleExtras
+            moduleKey={moduleKey}
+            row={row}
+            onRefresh={handleRefresh}
+            invoicePayOpen={invoicePayOpen}
+            onInvoicePayOpenChange={setInvoicePayOpen}
+            onEditInfo={moduleKey === "surveys" ? () => setInfoFormOpen((v) => !v) : undefined}
+            editInfoOpen={moduleKey === "surveys" ? infoFormOpen : undefined}
+          />
+        ) : null}
 
         {def.docs?.length ? (
-          <Panel title="File & Bukti Pendukung">
+          <Panel title={moduleKey === "surveys" ? "Dokumen Lain" : "File & Bukti Pendukung"}>
             <DocumentViewerList
               moduleKey={moduleKey}
               docs={def.docs}
@@ -1115,16 +1705,18 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
                 try {
                   const patchPayload: Record<string, any> = { [fieldKey]: fileId };
                   if (
-                    fieldKey === "receiptFileId" ||
-                    fieldKey === "photoFileId" ||
-                    fieldKey === "scanFileId" ||
-                    fieldKey === "evidenceFileId" ||
-                    fieldKey === "documentFileId" ||
-                    fieldKey === "latestFileId" ||
-                    fieldKey === "doFileId" ||
-                    fieldKey === "prdFileId" ||
-                    fieldKey === "bahpFileId" ||
-                    fieldKey === "bastFileId"
+                    fieldKey !== "photoFileId" &&
+                    (
+                      fieldKey === "receiptFileId" ||
+                      fieldKey === "scanFileId" ||
+                      fieldKey === "evidenceFileId" ||
+                      fieldKey === "documentFileId" ||
+                      fieldKey === "latestFileId" ||
+                      fieldKey === "doFileId" ||
+                      fieldKey === "prdFileId" ||
+                      fieldKey === "bahpFileId" ||
+                      fieldKey === "bastFileId"
+                    )
                   ) {
                     patchPayload.fileId = fileId;
                   }
@@ -1136,7 +1728,7 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
                     await patchRow(moduleKey, id, patchPayload);
                     if (
                       moduleKey === "receiving" &&
-                      (fieldKey === "receiptFileId" || fieldKey === "photoFileId") &&
+                      fieldKey === "receiptFileId" &&
                       row?.supplierPoId
                     ) {
                       await patchRow("supplier-pos", String(row.supplierPoId), {
@@ -1166,30 +1758,37 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
         <Portal name="module-detail-save-bar">
           <View
             style={floatingStyle as any}
-            className="bg-card border-t border-border px-6 py-3.5 flex-row items-center justify-between gap-4"
+            className={cn(
+              "bg-card border-t border-border flex-row items-center gap-3",
+              isMobile ? "px-4 py-2.5 justify-end" : "px-6 py-3.5 justify-between gap-4",
+            )}
           >
-            <View className="flex-1 pr-2">
-              <Text className="text-sm font-semibold text-foreground">Perubahan belum disimpan</Text>
-              <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-                Simpan perubahan atau batalkan untuk kembali.
-              </Text>
-            </View>
-            <View className="flex-row items-center gap-2">
+            {!isMobile ? (
+              <View className="flex-1 min-w-0 pr-2">
+                <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
+                  Perubahan belum disimpan
+                </Text>
+                <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+                  Simpan perubahan atau batalkan untuk kembali.
+                </Text>
+              </View>
+            ) : null}
+            <View className={cn("flex-row items-center gap-2", isMobile && "w-full")}>
               <Button
                 variant="outline"
                 onPress={handleReset}
                 disabled={saving}
-                className="h-10 px-4 rounded-xl"
+                className={cn("h-10 px-4 rounded-xl", isMobile && "flex-1")}
               >
                 <Text className="font-medium text-sm">Batal</Text>
               </Button>
               <Button
                 onPress={handleSaveForm}
-                disabled={saving}
-                className="h-10 px-5 rounded-xl bg-primary"
+                loading={saving}
+                className={cn("h-10 px-5 rounded-xl bg-primary", isMobile && "flex-[2]")}
               >
                 <Check size={16} color={colors.background} className="mr-1.5" />
-                <Text className="font-semibold text-sm text-primary-foreground">
+                <Text className="font-semibold text-sm text-primary-foreground" numberOfLines={1}>
                   {saving ? "Menyimpan..." : "Simpan Perubahan"}
                 </Text>
               </Button>
@@ -1227,10 +1826,10 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
       <ConfirmDialog
         open={!!pending}
         onOpenChange={(v) => !v && setPending(null)}
-        title={isLost ? "Tandai lead ini Lost?" : `Ubah status ke ${pending}?`}
+        title={isLost ? "Tandai prospek ini Kalah?" : `Ubah status ke ${pending}?`}
         description={
           isLost
-            ? "Lead pindah ke kolom Lost dan tidak muncul di pipeline aktif. Data tetap tersimpan dan bisa dibuka lagi."
+            ? "Prospek pindah ke kolom Kalah dan tidak muncul di pipeline aktif. Data tetap tersimpan dan bisa dibuka lagi."
             : "Pihak terkait akan diberi tahu. Perubahan ini tercatat di audit log."
         }
         confirmLabel="Ya, ubah"
@@ -1240,7 +1839,22 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
         onConfirm={(r) => pending && setStatus(moduleKey, id, pending, r)}
       />
 
-      <Dialog open={approveExpenseOpen} onOpenChange={setApproveExpenseOpen}>
+      <Dialog
+        open={approveExpenseOpen}
+        onOpenChange={(open) => {
+          if (open) {
+            const defaultAcc =
+              (row?.paidAccountCode && kasBankOptions.find((o) => o.code === row.paidAccountCode)) ||
+              (row?.paymentMethod && /kas/i.test(String(row.paymentMethod))
+                ? kasBankOptions.find((o) => o.code === "1000.01" || /kas/i.test(o.rawName))
+                : kasBankOptions.find((o) => o.code === "1000.02" || /bank|mandiri/i.test(o.rawName))) ||
+              kasBankOptions[0];
+            setExpenseFundSource(defaultAcc?.code || "1000.02");
+            setExpenseAdminFee(row?.adminFee ? String(Math.round(Number(row.adminFee))).replace(/\B(?=(\d{3})+(?!\d))/g, ".") : "");
+          }
+          setApproveExpenseOpen(open);
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Setujui & Bayar Reimbursement</DialogTitle>
@@ -1250,12 +1864,54 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
           </DialogHeader>
 
           <View className="gap-3 py-2">
-            <FormField label="Sumber Dana (Kas Kecil / Bank)" required>
+            {row?.pelapor ? (
+              <View className="bg-panel/60 border-border rounded-xl border p-3 gap-1">
+                <Text className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Tujuan Transfer Reimbursement ({row.pelapor})
+                </Text>
+                <Text className="text-sm font-semibold text-foreground" selectable>
+                  {row.reporterBank && row.reporterBank !== "-"
+                    ? row.reporterBank
+                    : "Belum mengisi nomor rekening / e-wallet di Data Pengguna"}
+                </Text>
+              </View>
+            ) : null}
+
+            <FormField
+              label="Pilih Akun Kas / Bank (CoA) *"
+              hint="Rekening kas atau bank yang digunakan untuk membayar reimbursement (Kredit Kas/Bank)"
+              required
+            >
               <SearchableSelect
-                value={expenseFundSource}
-                options={["Kas Kecil", "Bank"]}
-                onChange={setExpenseFundSource}
-                placeholder="Pilih sumber dana..."
+                value={
+                  kasBankOptions.find((o) => o.code === expenseFundSource)?.name ||
+                  kasBankOptions.find((o) => o.name === expenseFundSource)?.name ||
+                  kasBankOptions[0]?.name ||
+                  ""
+                }
+                options={kasBankOptions.map((o) => o.name)}
+                onChange={(val) => {
+                  const match = kasBankOptions.find((o) => o.name === val || val.includes(o.code));
+                  if (match) {
+                    setExpenseFundSource(match.code);
+                  }
+                }}
+                placeholder="Pilih akun Kas / Bank..."
+              />
+            </FormField>
+
+            <FormField
+              label="Biaya Admin Bank (Rp, opsional)"
+              hint="Jika ada biaya transfer/admin bank, otomatis dicatat ke COA Biaya Adm Bank (7200.01)"
+            >
+              <Input
+                value={expenseAdminFee}
+                onChangeText={(v) => {
+                  const digits = v.replace(/\D/g, "");
+                  setExpenseAdminFee(digits ? digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".") : "");
+                }}
+                keyboardType="numeric"
+                placeholder="0"
               />
             </FormField>
 
@@ -1286,26 +1942,34 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
                 setSubmittingExpense(true);
                 try {
                   const paidFileId = (await expenseFileHandle.current?.flush()) ?? undefined;
-                  const targetStatus = paidFileId ? "Dibayar" : "Disetujui";
+                  const targetStatus = "Dibayar";
+                  const selectedAcc = kasBankOptions.find((o) => o.code === expenseFundSource) || kasBankOptions[0];
+                  const isCash = selectedAcc?.code === "1000.01" || /kas/i.test(selectedAcc?.rawName || "");
+                  const paymentMethodLabel = isCash ? "Kas Kecil" : "Transfer Bank";
+
+                  const adminFeeVal = Number(expenseAdminFee.replace(/\D/g, "")) || 0;
                   await setStatus("expenses", id, targetStatus, expenseTransferNote.trim() || undefined, {
                     paidFileId,
-                    paymentMethod: expenseFundSource,
+                    paymentMethod: paymentMethodLabel,
+                    paidAccountCode: selectedAcc?.code || expenseFundSource,
+                    ...(adminFeeVal > 0 ? { adminFee: adminFeeVal } : {}),
                   });
                   const path = PATHS[moduleKey];
                   if (path) {
                     const fresh = await api<any>("GET", `${path}/${id}`).catch(() => null);
                     if (fresh) setRemoteRow(adaptRow(moduleKey, fresh));
                   }
-                  toast(paidFileId ? "Reimbursement berhasil dibayar & bukti transfer dilampirkan" : "Pengeluaran disetujui");
+                  toast(paidFileId ? "Reimbursement berhasil dibayar & bukti transfer dilampirkan" : "Reimbursement berhasil dibayar");
                   setApproveExpenseOpen(false);
                   setExpenseTransferNote("");
+                  setExpenseAdminFee("");
                 } catch (e: any) {
                   toast(e?.message || "Gagal menyetujui pengeluaran", "danger");
                 } finally {
                   setSubmittingExpense(false);
                 }
               }}
-              disabled={submittingExpense}
+              loading={submittingExpense}
             >
               <Check size={16} color={colors.background} className="mr-1.5" />
               <Text>{submittingExpense ? "Menyimpan..." : "Setujui & Selesaikan"}</Text>
@@ -1349,13 +2013,17 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
 
           <View className="gap-3 py-2">
             <FileUploader
-              label="File Surat Jalan / DO Bertanda Tangan (Gambar / PDF)"
+              label={
+                deliveryDocTargetStatus === "Diterima"
+                  ? "File Surat Jalan / DO Bertanda Tangan (Wajib untuk Status Diterima) *"
+                  : "File Surat Jalan / DO Bertanda Tangan (Gambar / PDF)"
+              }
               kind="semua"
               accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.webp"
               allowedExtensions={["jpg", "jpeg", "png", "webp", "pdf"]}
               category="surat-jalan"
-              autoFlush
-              onUploaded={(fid) => setDeliveryDocFileId(fid)}
+              handleRef={(h) => { deliveryDocFileHandle.current = h; }}
+              onChange={(c) => setDeliveryDocHasFile(c > 0)}
             />
 
             <View className="gap-1">
@@ -1395,7 +2063,7 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
             <Button variant="outline" onPress={() => setDeliveryDocOpen(false)} disabled={submittingDeliveryDoc}>
               <Text>Batal</Text>
             </Button>
-            <Button onPress={handleSaveDeliveryDoc} disabled={submittingDeliveryDoc}>
+            <Button onPress={handleSaveDeliveryDoc} loading={submittingDeliveryDoc}>
               <Text>{submittingDeliveryDoc ? "Menyimpan & Potong Stok..." : "Simpan & Proses Pengiriman"}</Text>
             </Button>
           </DialogFooter>
@@ -1419,6 +2087,16 @@ export function ModuleDetail({ moduleKey, id }: { moduleKey: string; id: string 
           if (quickSupplierKey) {
             setFieldValue(quickSupplierKey, newSupp.nama);
             setQuickSupplierKey(null);
+          }
+        }}
+      />
+      <QuickAddDealTypeDialog
+        open={!!quickDealTypeKey}
+        onOpenChange={(op) => { if (!op) setQuickDealTypeKey(null); }}
+        onSuccess={(newType) => {
+          if (quickDealTypeKey) {
+            setFieldValue(quickDealTypeKey, newType.nama);
+            setQuickDealTypeKey(null);
           }
         }}
       />

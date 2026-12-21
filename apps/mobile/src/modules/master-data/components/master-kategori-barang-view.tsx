@@ -5,8 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Text } from "@/components/ui/text";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { PageHeader, FormField } from "@/components/taska/basics";
-import { DataTable } from "@/components/taska/data-table";
+import { PageHeader, FormField } from "@/components/akuntra/basics";
+import { DataTable } from "@/components/akuntra/data-table";
 import { colors } from "@/tokens";
 
 interface MasterKategoriBarangViewProps {
@@ -56,7 +56,7 @@ export function MasterKategoriBarangView({
         title="Master Kategori Produk"
         subtitle={`${data.productCategories?.length || 0} kelompok kategori barang (Dikelola Gudang & Procurement)`}
         action={
-          <View className="flex-row gap-2">
+          <View className="flex-row flex-wrap items-center gap-2 max-w-full">
             <Button variant="outline" size="sm" onPress={onBack}>
               <ArrowLeft size={15} color={colors.text} />
               <Text className="text-xs">Kembali</Text>
@@ -71,6 +71,8 @@ export function MasterKategoriBarangView({
         }
       />
       <DataTable
+        searchable
+        searchPlaceholder="Cari nama kategori atau deskripsi..."
         columns={[
           { key: "nama", label: "Nama Kategori", primary: true, flex: 2 },
           { key: "deskripsi", label: "Deskripsi", flex: 3 },

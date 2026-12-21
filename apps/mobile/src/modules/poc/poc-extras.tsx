@@ -16,10 +16,10 @@ import { Text } from "@/components/ui/text";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Panel } from "@/components/taska/basics";
-import { StatusBadge } from "@/components/taska/status-badge";
-import { DatePicker, SearchableSelect } from "@/components/taska/dialogs";
-import { FileUploader, type FileUploaderHandle } from "@/components/taska/file-uploader";
+import { Panel } from "@/components/akuntra/basics";
+import { StatusBadge } from "@/components/akuntra/status-badge";
+import { DatePicker, SearchableSelect, UserSelect } from "@/components/akuntra/dialogs";
+import { FileUploader, type FileUploaderHandle } from "@/components/akuntra/file-uploader";
 import { useApp } from "@/store/app-store";
 import { api, downloadDocumentationPdf } from "@/services/api";
 import { colors } from "@/tokens";
@@ -41,7 +41,8 @@ type ChecklistItem = {
 
 export function PocExtras({ row, onRefresh }: { row: Row; onRefresh?: () => void }) {
   const router = useRouter();
-  const { data, user, toast, patchRow, setStatus, refreshModule } = useApp();
+  const { data, user, toast, patchRow, setStatus, refreshModule, companyProfile, isPackageEnabled } = useApp();
+  const pocRows = data["poc-reports"];
 
   const [pdfBusy, setPdfBusy] = React.useState(false);
   const [checklist, setChecklist] = React.useState<ChecklistItem[]>(() =>
@@ -91,7 +92,7 @@ export function PocExtras({ row, onRefresh }: { row: Row; onRefresh?: () => void
 
   // Header & Logo customization dialog
   const [headerDialogOpen, setHeaderDialogOpen] = React.useState(false);
-  const [companyHeader, setCompanyHeader] = React.useState(row.companyHeader || "");
+  const [companyHeader, setCompanyHeader] = React.useState(row.companyHeader || companyProfile.name || "");
   const logoUploaderRef = React.useRef<FileUploaderHandle | null>(null);
 
   const reloadChecklist = React.useCallback(async () => {
@@ -115,7 +116,7 @@ export function PocExtras({ row, onRefresh }: { row: Row; onRefresh?: () => void
     return () => {
       active = false;
     };
-  }, [row.id]);
+  }, [row.id, pocRows]);
 
   // Expenses for this POC
   const pocExpenses = React.useMemo(() => {
@@ -293,7 +294,7 @@ export function PocExtras({ row, onRefresh }: { row: Row; onRefresh?: () => void
 
       {/* ── Action & Status Banner ── */}
       <Panel>
-        <View className="flex-row flex-wrap items-center justify-between gap-3">
+        <View className="flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 w-full">
           <View className="flex-row items-center gap-2 flex-wrap">
             <Text className="text-sm font-semibold">Status Alur:</Text>
             <StatusBadge status={row.status || "Draft"} />
@@ -301,7 +302,7 @@ export function PocExtras({ row, onRefresh }: { row: Row; onRefresh?: () => void
             <StatusBadge status={row.hasilStatus || row.resultStatus || "Pending Evaluation"} />
           </View>
 
-          <View className="flex-row items-center gap-2">
+          <View className="flex-row flex-wrap items-center gap-2 w-full sm:w-auto max-w-full">
             <Button
               variant="outline"
               size="sm"
@@ -505,6 +506,7 @@ export function PocExtras({ row, onRefresh }: { row: Row; onRefresh?: () => void
       />
 
       {/* ── Biaya Operasional & Reimbursement (Phase 2 - Section H) ── */}
+      {isPackageEnabled("finance") ? (
       <Panel
         title="Biaya Operasional & Reimbursement POC"
         subtitle="Tracking pengeluaran terhubung, pemisahan dana perusahaan vs talangan pribadi"
@@ -592,13 +594,14 @@ export function PocExtras({ row, onRefresh }: { row: Row; onRefresh?: () => void
           )}
         </View>
       </Panel>
+      ) : null}
 
-      {/* ── Dokumentasi Foto Lapangan (Phase 1) ── */}
+      {/* ── Dokumentasi & Barang Bukti POC / Demo ── */}
       <DocumentationPhotosPanel
         kind="poc"
         entityId={row.id}
-        title="Foto Dokumentasi Kegiatan POC / Expo"
-        subtitle="Lampirkan foto saat demo teknis, stand pameran, audiens, dan bukti perangkat uji"
+        title="Dokumentasi Foto & Bukti PDF Kegiatan POC / Demo"
+        subtitle="Upload multiple foto kegiatan (demo teknis, audiens, perangkat uji) dan dokumen PDF berita acara / lembar hasil uji"
       />
 
       {/* ── Dialog Tambah Checklist ── */}
@@ -618,11 +621,11 @@ export function PocExtras({ row, onRefresh }: { row: Row; onRefresh?: () => void
             </View>
             <View className="gap-1.5">
               <Text className="text-xs font-semibold">Penanggung Jawab (Assignee)</Text>
-              <SearchableSelect
+              <UserSelect
                 value={newChecklistAssignee}
-                onChange={setNewChecklistAssignee}
-                options={userOptions}
-                placeholder="Pilih staf penanggung jawab"
+                onChange={(u) => setNewChecklistAssignee(u?.name || u?.nama || "")}
+                placeholder="Pilih staf penanggung jawab..."
+                title="Pilih Penanggung Jawab Checklist"
               />
             </View>
             <View className="gap-1.5">

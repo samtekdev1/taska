@@ -1,4 +1,27 @@
 import { rupiah, tanggal } from "@/lib/format";
+import { getStorageItemWithMigration } from "@/lib/storage";
+import { DEFAULT_COMPANY_PROFILE, type CompanyProfile } from "@/constants/modules";
+import { apiBase, authFileUrl } from "@/services/api";
+
+export function escapeHtml(str: unknown): string {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function readCachedCompanyProfile(): CompanyProfile {
+  try {
+    const raw = getStorageItemWithMigration("akuntra.offline.company.v1", "taska.offline.company.v1");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return { ...DEFAULT_COMPANY_PROFILE, ...parsed };
+    }
+  } catch {}
+  return DEFAULT_COMPANY_PROFILE;
+}
 
 export interface PrintableOrderItem {
   name?: string;
@@ -26,9 +49,41 @@ export function printOrderDocument(opts: {
   notes?: string;
   paymentTerms?: string;
   senderName?: string;
+  /** Jabatan / peran penerbit dokumen (mis. karyawan yang mencetak). */
+  senderTitle?: string;
   recipientName?: string;
+  companyName?: string;
+  companyTagline?: string;
+  companyAddress?: string;
+  companyPhone?: string;
+  companyLogoUrl?: string;
+  /** Rincian di atas total, mis. DPP / PPN / potongan PPh. */
+  summaryLines?: { label: string; amount: number }[];
+  /** Perkiraan tiba / tanggal kirim yang diminta (PO). */
+  deliveryDate?: string;
 }) {
   if (typeof window === "undefined") return;
+
+  const profile = readCachedCompanyProfile();
+  // Kop surat: gambar kop dari Pengaturan (bila ada) atau disusun dari logo + identitas perusahaan
+  const letterheadUrl = profile.letterheadFileId ? authFileUrl(profile.letterheadFileId) : "";
+  // PO: penerbit = karyawan yang mencetak (bila dikirim), bukan penanda tangan default profil perusahaan
+  const signatoryTitle = escapeHtml(opts.senderName ? opts.senderTitle || "" : profile.signatoryTitle || "");
+  const poTermsHtml =
+    opts.docType === "PO" && profile.poTerms?.trim()
+      ? profile.poTerms
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .map((l) => `<li>${escapeHtml(l)}</li>`)
+          .join("")
+      : "";
+  const compName = escapeHtml(opts.companyName || profile.name || "CV. GHINA MULTI PRIMA");
+  const compTagline = escapeHtml(opts.companyTagline || profile.tagline || "Perdagangan Umum & Jasa");
+  const compAddress = escapeHtml(opts.companyAddress ?? profile.address ?? "");
+  const compPhone = escapeHtml(opts.companyPhone ?? profile.phone ?? "");
+  const compSignatory = escapeHtml(opts.senderName || profile.signatoryName || profile.name || "CV. GHINA MULTI PRIMA");
+  const logoUrl = opts.companyLogoUrl || (profile.logoFileId ? authFileUrl(profile.logoFileId) : "");
 
   const isSo = opts.docType === "SO";
   const isDo = opts.docType === "DO";
@@ -44,22 +99,30 @@ export function printOrderDocument(opts: {
       : "Dokumen Resmi Pemesanan Barang / Jasa (Purchase Order)";
   const refLabel = isDo ? "Referensi No. SO / PO" : isSo ? "Referensi No. PO" : "Referensi No. SO";
   const totalAmount = Number(opts.totalAmount ?? 0);
+  const safeDocNumber = escapeHtml(opts.docNumber || "-");
+  const safeRefNumber = escapeHtml(opts.refNumber && opts.refNumber !== "-" ? opts.refNumber : "-");
+  const safeCounterpartyLabel = escapeHtml(opts.counterpartyLabel);
+  const safeCounterpartyName = escapeHtml(opts.counterpartyName || "-");
+  const safeNotes = opts.notes ? escapeHtml(opts.notes).replace(/\n/g, "<br/>") : "";
+  const safePaymentTerms = opts.paymentTerms ? escapeHtml(opts.paymentTerms) : "";
+  const safeRecipient = escapeHtml(opts.recipientName || opts.counterpartyName || "Penerima & Cap/TTD");
 
   const rowsHtml =
     opts.items.length > 0
       ? opts.items
           .map((it, idx) => {
-            const name = it.item || it.name || it.nama || it.productName || "Barang / Jasa";
+            const name = escapeHtml(it.item || it.name || it.nama || it.productName || "Barang / Jasa");
             const qty = Number(it.qty) || 1;
             const price = Number(it.harga ?? it.price ?? 0);
-            const unit = it.satuan || it.unit || "Unit";
-            const sn =
+            const unit = escapeHtml(it.satuan || it.unit || "Unit");
+            const rawSn =
               it.sn ||
               (Array.isArray(it.serialNumbers)
                 ? it.serialNumbers.join(", ")
                 : typeof it.serialNumbers === "string"
                   ? it.serialNumbers
                   : "");
+            const sn = escapeHtml(rawSn);
             const sub = qty * price;
             if (isDo) {
               return `
@@ -90,7 +153,7 @@ export function printOrderDocument(opts: {
         ? `
         <tr>
           <td style="text-align:center;">1</td>
-          <td>Pengiriman barang sesuai pesanan (${opts.docNumber})</td>
+          <td>Pengiriman barang sesuai pesanan (${safeDocNumber})</td>
           <td>-</td>
           <td style="text-align:center;font-weight:700;">1 Paket</td>
           <td>Baik / Lengkap</td>
@@ -99,7 +162,7 @@ export function printOrderDocument(opts: {
         : `
         <tr>
           <td style="text-align:center;">1</td>
-          <td>Pesanan sesuai kesepakatan (${opts.docNumber})</td>
+          <td>Pesanan sesuai kesepakatan (${safeDocNumber})</td>
           <td style="text-align:center;">1 Paket</td>
           <td style="text-align:right;">${rupiah(totalAmount)}</td>
           <td style="text-align:right;font-weight:600;">${rupiah(totalAmount)}</td>
@@ -110,10 +173,11 @@ export function printOrderDocument(opts: {
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>${title} - ${opts.docNumber}</title>
+  <title>${title} - ${safeDocNumber}</title>
   <style>
     body { font-family: Arial, sans-serif; color: #111827; margin: 32px; font-size: 13px; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #111827; padding-bottom: 14px; margin-bottom: 20px; }
+    .kop { border-bottom: 3px double #111827; padding-bottom: 10px; margin-bottom: 16px; }
+    .header { display: flex; justify-content: center; text-align: center; margin-bottom: 18px; }
     .title { font-size: 22px; font-weight: 800; letter-spacing: 0.5px; }
     .subtitle { font-size: 12px; color: #4b5563; margin-top: 4px; }
     .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px; }
@@ -134,37 +198,53 @@ export function printOrderDocument(opts: {
   </style>
 </head>
 <body>
+  ${
+    letterheadUrl
+      ? `<div class="kop"><img src="${escapeHtml(letterheadUrl)}" style="width:100%;max-height:150px;object-fit:contain;display:block;" /></div>`
+      : `<div class="kop" style="display:flex;align-items:center;gap:14px;">
+          ${logoUrl ? `<img src="${escapeHtml(logoUrl)}" style="max-height:56px;max-width:140px;object-fit:contain;" />` : ""}
+          <div>
+            <div style="font-weight:800;font-size:17px;">${compName.toUpperCase()}</div>
+            ${compTagline ? `<div style="font-size:11px;color:#4b5563;">${compTagline}</div>` : ""}
+            ${compAddress || compPhone ? `<div style="font-size:10.5px;color:#4b5563;">${compAddress}${compPhone ? `${compAddress ? " · " : ""}Telp: ${compPhone}` : ""}</div>` : ""}
+          </div>
+        </div>`
+  }
   <div class="header">
     <div>
       <div class="title">${title}</div>
       <div class="subtitle">${subtitle}</div>
-    </div>
-    <div style="text-align:right;">
-      <div style="font-weight:800;font-size:15px;">PT SAMTEK MANDIRI</div>
-      <div style="font-size:11px;color:#6b7280;">TASKA ERP System</div>
     </div>
   </div>
 
   <div class="meta-grid">
     <div>
       <div class="meta-item">
-        <div class="meta-label">Nomor ${opts.docType}</div>
-        <div class="meta-val">${opts.docNumber || "-"}</div>
+        <div class="meta-label">Nomor ${escapeHtml(opts.docType)}</div>
+        <div class="meta-val">${safeDocNumber}</div>
       </div>
       <div class="meta-item" style="margin-top:8px;">
         <div class="meta-label">${refLabel}</div>
-        <div class="meta-val">${opts.refNumber && opts.refNumber !== "-" ? opts.refNumber : "-"}</div>
+        <div class="meta-val">${safeRefNumber}</div>
       </div>
     </div>
     <div>
       <div class="meta-item">
-        <div class="meta-label">${opts.counterpartyLabel}</div>
-        <div class="meta-val">${opts.counterpartyName || "-"}</div>
+        <div class="meta-label">${safeCounterpartyLabel}</div>
+        <div class="meta-val">${safeCounterpartyName}</div>
       </div>
       <div class="meta-item" style="margin-top:8px;">
         <div class="meta-label">Tanggal Dokumen</div>
-        <div class="meta-val">${opts.date ? tanggal(opts.date) : "-"}</div>
+        <div class="meta-val">${opts.date ? escapeHtml(tanggal(opts.date)) : "-"}</div>
       </div>
+      ${
+        opts.deliveryDate && opts.deliveryDate !== "-"
+          ? `<div class="meta-item" style="margin-top:8px;">
+              <div class="meta-label">Dikirim Paling Lambat</div>
+              <div class="meta-val">${escapeHtml(tanggal(opts.deliveryDate))}</div>
+            </div>`
+          : ""
+      }
     </div>
   </div>
 
@@ -198,19 +278,34 @@ export function printOrderDocument(opts: {
       ? ""
       : `<div class="total-box">
           <div class="total-card">
+            ${(opts.summaryLines ?? [])
+              .map(
+                (l) =>
+                  `<div style="display:flex;justify-content:space-between;font-size:12px;color:#374151;margin-bottom:4px;"><span>${escapeHtml(l.label)}</span><span>${l.amount < 0 ? "-" : ""}${rupiah(Math.abs(l.amount))}</span></div>`,
+              )
+              .join("")}
             <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:800;">
               <span>TOTAL NILAI</span>
               <span>${rupiah(totalAmount)}</span>
             </div>
-            ${opts.paymentTerms ? `<div style="font-size:11px;color:#4b5563;margin-top:6px;">Syarat Pembayaran: ${opts.paymentTerms}</div>` : ""}
+            ${safePaymentTerms ? `<div style="font-size:11px;color:#4b5563;margin-top:6px;">Syarat Pembayaran: ${safePaymentTerms}</div>` : ""}
           </div>
         </div>`
   }
 
   ${
-    opts.notes
+    safeNotes
       ? `<div style="margin-top:16px;padding:10px 12px;border:1px solid #e5e7eb;border-radius:6px;font-size:12px;">
-          <strong>Catatan / Instruksi:</strong><br/>${opts.notes}
+          <strong>Catatan / Instruksi:</strong><br/>${safeNotes}
+         </div>`
+      : ""
+  }
+
+  ${
+    poTermsHtml
+      ? `<div style="margin-top:16px;font-size:11.5px;color:#374151;">
+          <strong>Syarat &amp; Ketentuan:</strong>
+          <ol style="margin:6px 0 0 18px;padding:0;">${poTermsHtml}</ol>
          </div>`
       : ""
   }
@@ -220,7 +315,7 @@ export function printOrderDocument(opts: {
       ? `<div style="margin-top:44px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:28px;text-align:center;">
           <div>
             <div>Diserahkan Oleh (Gudang),</div>
-            <div class="sign-line">${opts.senderName || "PT Samtek Mandiri"}</div>
+            <div class="sign-line">${compSignatory}</div>
           </div>
           <div>
             <div>Dikirim / Dibawa Oleh,</div>
@@ -228,17 +323,18 @@ export function printOrderDocument(opts: {
           </div>
           <div>
             <div>Diterima Oleh (Pihak Kedua),</div>
-            <div class="sign-line">${opts.recipientName || opts.counterpartyName || "Penerima & Cap/TTD"}</div>
+            <div class="sign-line">${safeRecipient}</div>
           </div>
         </div>`
       : `<div class="sign-grid">
           <div>
             <div>Diterbitkan Oleh,</div>
-            <div class="sign-line">PT Samtek Mandiri</div>
+            <div class="sign-line">${opts.docType === "PO" ? compSignatory : compName}</div>
+            ${opts.docType === "PO" && signatoryTitle ? `<div style="font-size:11px;color:#4b5563;">${signatoryTitle} · ${compName}</div>` : ""}
           </div>
           <div>
             <div>Disetujui / Dikonfirmasi Oleh,</div>
-            <div class="sign-line">${opts.counterpartyName || "Pihak Terkait"}</div>
+            <div class="sign-line">${safeCounterpartyName !== "-" ? safeCounterpartyName : "Pihak Terkait"}</div>
           </div>
         </div>`
   }

@@ -1,13 +1,18 @@
 import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query } from "@nestjs/common";
-import { IsString } from "class-validator";
+import { IsOptional, IsString } from "class-validator";
 import { PosService } from "./pos.service.js";
 import { PoDto, PoListQuery, ShipmentDto } from "./dto.js";
 import { Require } from "../common/decorators/require-permission.decorator.js";
 import { CurrentUser, type RequestUser } from "../common/decorators/current-user.decorator.js";
+import { stripPricesForModule } from "../common/utils/price-privacy.js";
 
 class PoStatusDto {
   @IsString()
   status!: string;
+
+  /** Akun kas/bank sumber pembayaran saat PO ditandai Lunas (default: CASH_DEFAULT). */
+  @IsOptional() @IsString()
+  paidAccountCode?: string;
 }
 
 @Controller("supplier-pos")
@@ -16,8 +21,8 @@ export class PosController {
 
   @Get()
   @Require("procurement", "L")
-  list(@Query() q: PoListQuery) {
-    return this.service.list(q);
+  async list(@Query() q: PoListQuery, @CurrentUser() user: RequestUser) {
+    return stripPricesForModule(await this.service.list(q), user?.role, "supplier-pos");
   }
 
   @Get("suggest-number")
@@ -28,8 +33,8 @@ export class PosController {
 
   @Get(":id")
   @Require("procurement", "L")
-  get(@Param("id", ParseIntPipe) id: number) {
-    return this.service.get(id);
+  async get(@Param("id", ParseIntPipe) id: number, @CurrentUser() user: RequestUser) {
+    return stripPricesForModule(await this.service.get(id), user?.role, "supplier-pos");
   }
 
   @Post()
@@ -51,7 +56,7 @@ export class PosController {
     @Body() dto: PoStatusDto,
     @CurrentUser() user: RequestUser,
   ) {
-    return this.service.setStatus(id, dto.status, user);
+    return this.service.setStatus(id, dto.status, user, dto.paidAccountCode);
   }
 
   @Post(":id/shipment")

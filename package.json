@@ -1,15 +1,30 @@
 {
-  "name": "taska",
+  "name": "akuntra",
   "private": true,
   "scripts": {
     "build": "turbo run build",
+    "build:staging": "pnpm run build:api:staging && pnpm run build:mobile:staging",
+    "build:prod": "pnpm run build:api:production && pnpm run build:mobile:production",
+    "build:api:staging": "pnpm --filter api run build:staging",
+    "build:api:prod": "pnpm --filter api run build:production",
+    "build:mobile:staging": "pnpm --filter mobile run build:staging",
+    "build:mobile:prod": "pnpm --filter mobile run build:production",
+    "build:app": "pnpm --filter mobile run build:app",
+    "build:app:staging": "pnpm --filter mobile run build:app:staging",
+    "update:app": "pnpm --filter mobile run update:app",
+    "update:app:staging": "pnpm --filter mobile run update:app:staging",
     "dev": "turbo run dev",
     "lint": "turbo run lint",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
     "check-types": "turbo run check-types",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
-    "test:e2e:report": "playwright show-report"
+    "test:e2e:report": "playwright show-report",
+    "test:flows": "playwright test --project=flows",
+    "test:flows:headed": "playwright test --project=flows --headed",
+    "test:api:flows": "pnpm --filter api test:e2e",
+    "test:all": "pnpm test:flows && pnpm test:api:flows",
+    "test:all:headed": "pnpm test:flows:headed && pnpm test:api:flows"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",

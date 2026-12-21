@@ -1,8 +1,22 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { StockService } from "./stock.service.js";
+import { MappingService } from "../accounting/mapping.service.js";
+import { PostingService } from "../accounting/posting.service.js";
+import { PostingRules } from "../accounting/posting.rules.js";
+import { round } from "../accounting/accounting.types.js";
+import { NotificationsService } from "../notifications/notifications.service.js";
 import type { RequestUser } from "../common/decorators/current-user.decorator.js";
-import type { CreateSerialBatchDto, ReplaceSerialDto, SerialListQuery, SerialStatusDto } from "./dto.js";
+import type {
+  CheckSerialDuplicatesDto,
+  CreateSerialBatchDto,
+  ReplaceSerialDto,
+  SerialListQuery,
+  SerialStatusDto,
+  UpdateSerialDto,
+} from "./dto.js";
+
+const DELETE_SERIAL_ROLES = new Set(["SUPER_ADMIN", "ADMIN", "BOS"]);
 
 type SerialStatus = "DI_GUDANG" | "RESERVED" | "DIKIRIM" | "TERPASANG" | "RETUR" | "DIGANTI" | "RUSAK";
 
@@ -22,9 +36,80 @@ export class SerialsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly stock: StockService,
+    @Optional() private readonly postingService?: PostingService,
+    @Optional() private readonly mappingService?: MappingService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
+  /** Pastikan unit SN di DB sinkron dengan saldo fisik di StockBalance untuk produk serialized */
+  async ensureSerialsForProduct(productId: number) {
+    try {
+      const product = await this.prisma.main.product.findUnique({
+        where: { id: productId },
+        include: { category: true },
+      });
+      if (!product || !product.hasSerial) return;
+
+      const balances = await this.prisma.main.stockBalance.findMany({
+        where: { productId, qty: { gt: 0 } },
+      });
+
+      for (const b of balances) {
+        const existingCount = await this.prisma.main.serialUnit.count({
+          where: {
+            productId,
+            warehouseId: b.warehouseId,
+            status: { in: ["DI_GUDANG", "RESERVED"] },
+          },
+        });
+
+        const missingCount = b.qty - existingCount;
+        if (missingCount > 0) {
+          const brandOrPrefix =
+            product.brand ||
+            product.category?.prefix ||
+            (product.name.match(/\b([A-Z]{3,})\b/)?.[1]) ||
+            "SN";
+          const now = new Date();
+          const warrantyEndsAt = product.warrantyMonths
+            ? new Date(now.getFullYear(), now.getMonth() + product.warrantyMonths, now.getDate())
+            : null;
+
+          for (let i = 0; i < missingCount; i++) {
+            let candidate = "";
+            let exists = true;
+            let attempts = 0;
+            while (exists && attempts < 30) {
+              attempts++;
+              const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+              candidate = `${brandOrPrefix}-${randomSuffix}`;
+              const found = await this.prisma.main.serialUnit.findUnique({ where: { sn: candidate } });
+              exists = Boolean(found);
+            }
+            if (candidate) {
+              await this.prisma.main.serialUnit.create({
+                data: {
+                  sn: candidate,
+                  productId,
+                  status: "DI_GUDANG",
+                  warehouseId: b.warehouseId,
+                  warrantyEndsAt,
+                },
+              }).catch(() => {});
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.warn(`Gagal memastikan serials untuk produk #${productId}:`, (e as Error).message);
+    }
+  }
+
   async list(q: SerialListQuery) {
+    if (q.productId) {
+      await this.ensureSerialsForProduct(q.productId);
+    }
+
     const where = {
       ...(q.sn ? { sn: { contains: q.sn } } : {}),
       ...(q.status ? { status: q.status as SerialStatus } : {}),
@@ -36,7 +121,7 @@ export class SerialsService {
       this.prisma.main.serialUnit.findMany({
         where,
         include: {
-          product: { select: { id: true, name: true, sku: true, unit: true, brand: true, purchasePrice: true } },
+          product: { select: { id: true, name: true, sku: true, unit: true, brand: true } },
           warehouse: { select: { id: true, name: true } },
           project: { select: { id: true, name: true } },
           reservations: {
@@ -270,14 +355,19 @@ export class SerialsService {
       warrantyEndsAt = d;
     }
 
-    if (!product.hasSerial) {
-      await this.prisma.main.product.update({
-        where: { id: product.id },
-        data: { hasSerial: true },
-      });
-    }
+    const unitCost = Number(product.avgCost || product.purchasePrice || 0);
+    const mappings: Record<string, string> =
+      warehouseId && unitCost > 0 && this.mappingService ? await this.mappingService.getAll() : {};
+    const now = new Date();
 
-    const createdUnits = await this.prisma.main.$transaction(async (tx) => {
+    const { createdUnits, journalId } = await this.prisma.main.$transaction(async (tx) => {
+      if (!product.hasSerial) {
+        await tx.product.update({
+          where: { id: product.id },
+          data: { hasSerial: true },
+        });
+      }
+
       const units = [];
       for (const sn of newSerials) {
         const u = await tx.serialUnit.create({
@@ -300,24 +390,113 @@ export class SerialsService {
         });
         units.push(u);
       }
-      return units;
+
+      let postedJournalId: number | null = null;
+      if (warehouseId && units.length > 0) {
+        await tx.stockBalance.upsert({
+          where: {
+            productId_warehouseId: {
+              productId: product.id,
+              warehouseId,
+            },
+          },
+          create: {
+            productId: product.id,
+            warehouseId,
+            qty: units.length,
+          },
+          update: {
+            qty: { increment: units.length },
+          },
+        });
+
+        // Sinkronkan avgCost agar rekonsiliasi fisik vs Buku Besar 1200 cocok
+        if (unitCost > 0 && Number(product.avgCost || 0) <= 0) {
+          await tx.product.update({
+            where: { id: product.id },
+            data: { avgCost: unitCost },
+          });
+        }
+
+        const previewSns =
+          units.length <= 3
+            ? units.map((u) => u.sn).join(", ")
+            : `${units
+                .slice(0, 3)
+                .map((u) => u.sn)
+                .join(", ")} (+${units.length - 3} lainnya)`;
+        const movementReason =
+          dto.note ||
+          (units.length === 1
+            ? `Tambah unit SN ${units[0]!.sn}`
+            : `Tambah ${units.length} unit SN (${previewSns})`);
+
+        const movement = await tx.stockMovement.create({
+          data: {
+            date: now,
+            type: "IN",
+            category: "SALDO_AWAL",
+            productId: product.id,
+            toWarehouseId: warehouseId,
+            qty: units.length,
+            unitCost: unitCost > 0 ? unitCost : null,
+            totalCost: unitCost > 0 ? round(unitCost * units.length) : null,
+            serialUnitId: units.length === 1 ? units[0]!.id : null,
+            reason: movementReason,
+            createdById: user.id,
+          },
+        });
+
+        if (unitCost > 0 && this.postingService) {
+          const lines = PostingRules.buildInventoryValuationLines(
+            {
+              productName: product.name,
+              qty: units.length,
+              unitCost,
+              unit: product.unit,
+              contraMode: "EQUITY_INITIAL",
+              note: dto.note || `Tambah ${units.length} unit SN`,
+            },
+            mappings,
+          );
+          if (lines.length > 0) {
+            const entry = await this.postingService.post(
+              {
+                date: now,
+                source: "INVENTORY_VALUATION",
+                sourceType: "StockMovement",
+                sourceId: movement.id,
+                event: "serial-batch",
+                memo: lines[0]!.memo || `Tambah Stok Unit SN: ${product.name} (${units.length} ${product.unit})`,
+                refNo: product.sku,
+                createdById: user.id,
+                lines,
+              },
+              tx,
+            );
+            postedJournalId = entry?.id ?? null;
+          }
+        }
+      }
+
+      return { createdUnits: units, journalId: postedJournalId };
     });
 
-    if (warehouseId) {
-      const now = new Date();
-      for (const u of createdUnits) {
-        await this.stock.applyMovement({
-          date: now,
-          type: "IN",
-          category: "LAINNYA",
-          productId: product.id,
-          toWarehouseId: warehouseId,
-          qty: 1,
-          serialUnitId: u.id,
-          reason: dto.note || `Tambah unit SN ${u.sn}`,
-          createdById: user.id,
-        }).catch(() => {});
-      }
+    // Setelah commit: bila stok SN masuk tanpa harga modal, kirim notifikasi ke tim Akuntansi untuk valuasi
+    const needsValuation = Boolean(warehouseId && createdUnits.length > 0 && unitCost <= 0);
+    if (needsValuation && this.notifications) {
+      const actorName = user?.name || "Gudang";
+      const unitLabel = product.unit || "unit";
+      void this.notifications
+        .notifyByPermission({
+          module: "accounting",
+          action: "C",
+          kind: "STOK",
+          title: "Stok SN Masuk Menunggu Valuasi",
+          text: `${actorName} menambah ${createdUnits.length} ${unitLabel} SN untuk ${product.name} tanpa harga modal. Lengkapi HPP di menu Akuntansi → Valuasi Stok.`,
+          href: "/accounting?tab=valuation",
+        })
+        .catch(() => {});
     }
 
     return {
@@ -325,7 +504,138 @@ export class SerialsService {
       productName: product.name,
       addedCount: createdUnits.length,
       skippedDuplicates: cleanedSerials.length - newSerials.length,
+      journalId,
+      needsValuation,
       units: createdUnits,
     };
+  }
+
+  /** Cek daftar Serial Number mana saja yang sudah terdaftar di database (read-only). */
+  async checkDuplicates(dto: CheckSerialDuplicatesDto) {
+    const cleanedMap = new Map<string, string>();
+    for (const raw of dto.serials ?? []) {
+      const sn = String(raw).trim();
+      if (!sn) continue;
+      const key = sn.toLowerCase();
+      if (!cleanedMap.has(key)) cleanedMap.set(key, sn);
+    }
+    const cleaned = Array.from(cleanedMap.values());
+    if (cleaned.length === 0) {
+      return { existing: [] };
+    }
+    const rows = await this.prisma.main.serialUnit.findMany({
+      where: { sn: { in: cleaned } },
+      select: {
+        sn: true,
+        productId: true,
+        status: true,
+        product: { select: { name: true } },
+        warehouse: { select: { name: true } },
+      },
+    });
+    return {
+      existing: rows.map((r) => ({
+        sn: r.sn,
+        productId: r.productId,
+        productName: r.product?.name ?? null,
+        status: r.status,
+        warehouseName: r.warehouse?.name ?? null,
+      })),
+    };
+  }
+
+  /** Koreksi teks Serial Number (hanya untuk unit berstatus DI_GUDANG). */
+  async updateSn(id: number, dto: UpdateSerialDto, user: RequestUser) {
+    const newSn = String(dto.sn ?? "").trim();
+    if (!newSn) {
+      throw new BadRequestException("Serial Number baru wajib diisi.");
+    }
+
+    const unit = await this.prisma.main.serialUnit.findUnique({ where: { id } });
+    if (!unit) throw new NotFoundException("Unit serial tidak ditemukan.");
+    if (unit.status !== "DI_GUDANG") {
+      throw new BadRequestException(
+        `Serial Number hanya dapat diedit saat berstatus DI_GUDANG (status saat ini: ${unit.status}).`,
+      );
+    }
+    if (newSn === unit.sn) {
+      return unit;
+    }
+
+    const dup = await this.prisma.main.serialUnit.findFirst({
+      where: { sn: newSn, id: { not: id } },
+      select: { id: true, sn: true },
+    });
+    if (dup) {
+      throw new BadRequestException(`Serial Number ${newSn} sudah terdaftar di sistem.`);
+    }
+
+    return this.prisma.main.$transaction(async (tx) => {
+      const updated = await tx.serialUnit.update({
+        where: { id },
+        data: { sn: newSn },
+        include: { product: true, warehouse: true },
+      });
+      await tx.serialUnitHistory.create({
+        data: {
+          serialUnitId: id,
+          status: unit.status,
+          warehouseId: unit.warehouseId,
+          projectId: unit.projectId,
+          note: dto.note?.trim() || `Koreksi SN dari ${unit.sn} menjadi ${newSn}`,
+          changedById: user.id,
+        },
+      });
+      return updated;
+    });
+  }
+
+  /** Hapus Serial Number salah input (khusus SUPER_ADMIN / ADMIN / BOS, hanya unit DI_GUDANG tanpa riwayat keluar/reservasi/kerusakan). */
+  async remove(id: number, user: RequestUser) {
+    if (!DELETE_SERIAL_ROLES.has(String(user?.role ?? "").toUpperCase())) {
+      throw new ForbiddenException(
+        "Hanya Super Admin, Admin, atau Direktur/Bos yang dapat menghapus Serial Number.",
+      );
+    }
+
+    const unit = await this.prisma.main.serialUnit.findUnique({ where: { id } });
+    if (!unit) throw new NotFoundException("Unit serial tidak ditemukan.");
+    if (unit.status !== "DI_GUDANG") {
+      throw new BadRequestException(
+        `Serial Number hanya dapat dihapus saat berstatus DI_GUDANG (status saat ini: ${unit.status}).`,
+      );
+    }
+
+    const [reservationCount, damageCount, replacementCount, blockingMovementCount] = await Promise.all([
+      this.prisma.main.stockReservation.count({ where: { serialUnitId: id } }),
+      this.prisma.main.damageReport.count({ where: { serialUnitId: id } }),
+      this.prisma.main.serialUnit.count({ where: { replacedFromId: id } }),
+      this.prisma.main.stockMovement.count({
+        where: { serialUnitId: id, type: { in: ["OUT", "TRANSFER"] } },
+      }),
+    ]);
+
+    if (reservationCount > 0 || damageCount > 0 || replacementCount > 0 || blockingMovementCount > 0) {
+      throw new BadRequestException(
+        `Serial Number ${unit.sn} sudah memiliki riwayat transaksi (reservasi/pengiriman/transfer/kerusakan) sehingga tidak dapat dihapus.`,
+      );
+    }
+
+    await this.prisma.main.$transaction(async (tx) => {
+      // Lepas referensi movement masuk agar delete tidak gagal FK
+      await tx.stockMovement.updateMany({
+        where: { serialUnitId: id },
+        data: { serialUnitId: null },
+      });
+      await tx.serialUnit.delete({ where: { id } });
+      if (unit.warehouseId) {
+        await tx.stockBalance.updateMany({
+          where: { productId: unit.productId, warehouseId: unit.warehouseId, qty: { gt: 0 } },
+          data: { qty: { decrement: 1 } },
+        });
+      }
+    });
+
+    return { deleted: true, id, sn: unit.sn };
   }
 }

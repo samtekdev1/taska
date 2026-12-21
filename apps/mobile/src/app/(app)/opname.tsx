@@ -1,29 +1,32 @@
 import * as React from "react";
-import { View, ScrollView } from "react-native";
+import { View } from "react-native";
 import { useRouter } from "expo-router";
 import { AlertTriangle, Check, Plus, RefreshCw } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Text } from "@/components/ui/text";
-import { PageHeader, Panel, Chip, FormField } from "@/components/taska/basics";
-import { StatusBadge } from "@/components/taska/status-badge";
+import { PageHeader, Panel, Chip, FormField, EmptyState } from "@/components/akuntra/basics";
+import { StatusBadge } from "@/components/akuntra/status-badge";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { FormDialog, SearchableSelect } from "@/components/taska/dialogs";
+import { FormDialog, SearchableSelect } from "@/components/akuntra/dialogs";
+import { useSerialDbCheck } from "@/components/akuntra/serial-checker";
 import { Textarea } from "@/components/ui/textarea";
 import { useApp } from "@/store/app-store";
 import { api } from "@/services/api";
-import { MODULES, type Row } from "@/constants/modules";
+import { MODULES, hasUserPermission, type Row } from "@/constants/modules";
 import { colors } from "@/tokens";
 
 export default function StockOpnameScreen() {
   const router = useRouter();
   const { data, user, toast, reload, refreshModule } = useApp();
 
-  const products: Row[] = data.products ?? [];
-  const warehouses: Row[] = data.warehouses ?? [];
-  const stockSummary: any[] = data.stockSummary ?? [];
-  const serials: Row[] = data.serials ?? [];
-  const damageReports: Row[] = data["damage-reports"] ?? [];
+  const isAllowed = hasUserPermission(user, "opname", "M");
+
+  const products: Row[] = React.useMemo(() => data.products ?? [], [data.products]);
+  const warehouses: Row[] = React.useMemo(() => data.warehouses ?? [], [data.warehouses]);
+  const stockSummary: any[] = React.useMemo(() => data.stockSummary ?? [], [data.stockSummary]);
+  const serials: Row[] = React.useMemo(() => data.serials ?? [], [data.serials]);
+  const damageReports: Row[] = React.useMemo(() => data["damage-reports"] ?? [], [data]);
 
   const [reportDamageOpen, setReportDamageOpen] = React.useState(false);
   const [replacementOpen, setReplacementOpen] = React.useState(false);
@@ -32,9 +35,34 @@ export default function StockOpnameScreen() {
   const [replaceReason, setReplaceReason] = React.useState("");
   const [replaceBusy, setReplaceBusy] = React.useState(false);
 
+  const trimmedNewSn = newSn.trim();
+  const newSnList = React.useMemo(
+    () => (trimmedNewSn ? [trimmedNewSn] : []),
+    [trimmedNewSn],
+  );
+  const { dbMatches: newSnDbMatches, checkingDb: checkingNewSnDb } = useSerialDbCheck(
+    newSnList,
+    replacementOpen && Boolean(trimmedNewSn),
+  );
+  const newSnSameAsOld = Boolean(
+    trimmedNewSn &&
+      oldSn.trim() &&
+      trimmedNewSn.toLowerCase() === (oldSn.split(" (")[0] ?? oldSn).trim().toLowerCase(),
+  );
+  const firstDbMatch = newSnDbMatches[0];
+  const newSnDuplicateError = newSnSameAsOld
+    ? "SN pengganti tidak boleh sama dengan SN lama."
+    : firstDbMatch
+      ? `SN "${firstDbMatch.sn}" sudah terdaftar di sistem${firstDbMatch.productName ? ` (${firstDbMatch.productName})` : ""}.`
+      : undefined;
+
   async function handleReplacement() {
     if (!oldSn.trim() || !newSn.trim() || !replaceReason.trim()) {
       toast("SN lama, SN baru pengganti, dan alasan wajib diisi", "danger");
+      return;
+    }
+    if (newSnDuplicateError) {
+      toast(newSnDuplicateError, "danger");
       return;
     }
     const cleanOld = (oldSn.split(" (")[0] ?? oldSn).trim();
@@ -70,9 +98,9 @@ export default function StockOpnameScreen() {
     }
   }
 
-  const [selectedWarehouseId, setSelectedWarehouseId] = React.useState<string>(
-    warehouses[1]?.id ?? warehouses[0]?.id ?? ""
-  );
+  const [selectedWarehouseIdOverride, setSelectedWarehouseId] = React.useState<string | null>(null);
+  const selectedWarehouseId = selectedWarehouseIdOverride ?? String(warehouses[0]?.id ?? "");
+
   const [counts, setCounts] = React.useState<Record<string, string>>({});
   const [searchQuery, setSearchQuery] = React.useState("");
   const [categoryFilter, setCategoryFilter] = React.useState("Semua");
@@ -80,7 +108,7 @@ export default function StockOpnameScreen() {
   const [reason, setReason] = React.useState("");
   const [busy, setBusy] = React.useState(false);
 
-  const selectedWarehouse = warehouses.find((w) => w.id === selectedWarehouseId);
+  const selectedWarehouse = warehouses.find((w) => String(w.id) === String(selectedWarehouseId));
 
   const availableCategories = React.useMemo(() => {
     return ["Semua", ...Array.from(new Set(products.map((p) => p.kategori).filter(Boolean)))];
@@ -117,14 +145,12 @@ export default function StockOpnameScreen() {
     setCounts((prev) => ({ ...prev, [pid]: val }));
   }
 
-  let itemsCounted = 0;
   let itemsMatch = 0;
   let itemsDiff = 0;
   products.forEach((p) => {
     const systemQty = systemQtyOf(String(p.id));
     const physQtyStr = counts[String(p.id)];
     if (physQtyStr !== undefined) {
-      itemsCounted++;
       const physQty = Number(physQtyStr) || 0;
       if (physQty === systemQty) itemsMatch++;
       else itemsDiff++;
@@ -169,13 +195,18 @@ export default function StockOpnameScreen() {
           reason: reason.trim(),
         });
       }
-      toast("Hasil opname diajukan untuk persetujuan Procurement");
+      void Promise.all([refreshModule("opname"), refreshModule("stock")]).catch(() => {});
+      toast("Opname diajukan — stok baru berubah setelah disetujui Procurement / Finance", "info");
       router.replace("/stock");
     } catch (e: any) {
       toast(e?.message ?? "Gagal mengajukan opname", "danger");
     } finally {
       setBusy(false);
     }
+  }
+
+  if (!isAllowed) {
+    return <EmptyState title="Akses Ditolak" text="Akun kamu tidak memiliki akses untuk membuka halaman ini." />;
   }
 
   return (
@@ -185,7 +216,7 @@ export default function StockOpnameScreen() {
         title="Stok Opname"
         subtitle="Perhitungan fisik stok gudang, laporan barang rusak, pergantian unit SN, dan pengajuan penyesuaian selisih"
         action={
-          <View className="flex-row flex-wrap items-center gap-2">
+          <View className="w-full min-w-0 flex-row flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" onPress={() => setReportDamageOpen(true)}>
               <Plus size={14} color={colors.text} />
               <Text className="text-xs">Lapor Barang Rusak / Retur</Text>
@@ -198,7 +229,7 @@ export default function StockOpnameScreen() {
               <Chip
                 key={w.id}
                 label={String(w.nama)}
-                active={selectedWarehouseId === w.id}
+                active={String(selectedWarehouseId) === String(w.id)}
                 onPress={() => setSelectedWarehouseId(String(w.id))}
               />
             ))}
@@ -250,10 +281,10 @@ export default function StockOpnameScreen() {
                 onChangeText={setSearchQuery}
                 placeholder="Cari nama barang, SKU, atau merk..."
               />
-              <View className="gap-2">
-                <View className="flex-row items-center gap-2">
-                  <Text className="text-xs font-semibold text-muted-foreground w-16">Kategori:</Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-1.5 py-0.5">
+              <View className="gap-2.5">
+                <View className="flex-row items-start gap-2">
+                  <Text className="text-xs font-semibold text-muted-foreground w-16 pt-1.5">Kategori:</Text>
+                  <View className="flex-1 flex-row flex-wrap gap-1.5">
                     {availableCategories.map((c) => (
                       <Button
                         key={c}
@@ -265,13 +296,13 @@ export default function StockOpnameScreen() {
                         <Text className="text-xs">{c}</Text>
                       </Button>
                     ))}
-                  </ScrollView>
+                  </View>
                 </View>
 
                 {availableBrands.length > 2 && (
-                  <View className="flex-row items-center gap-2">
-                    <Text className="text-xs font-semibold text-muted-foreground w-16">Merk:</Text>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-1.5 py-0.5">
+                  <View className="flex-row items-start gap-2">
+                    <Text className="text-xs font-semibold text-muted-foreground w-16 pt-1.5">Merk:</Text>
+                    <View className="flex-1 flex-row flex-wrap gap-1.5">
                       {availableBrands.map((b) => (
                         <Button
                           key={b}
@@ -283,7 +314,7 @@ export default function StockOpnameScreen() {
                           <Text className="text-xs">{b}</Text>
                         </Button>
                       ))}
-                    </ScrollView>
+                    </View>
                   </View>
                 )}
               </View>
@@ -292,7 +323,7 @@ export default function StockOpnameScreen() {
 
           <Panel
             title={`Perhitungan Fisik: ${selectedWarehouse ? String(selectedWarehouse.nama) : "-"}`}
-            subtitle={`Menampilkan ${filteredProducts.length} dari ${products.length} barang di gudang`}
+            subtitle={`Menampilkan ${filteredProducts.length} barang. Stok sistem yang ditampilkan adalah saldo di ${selectedWarehouse ? String(selectedWarehouse.nama) : "gudang terpilih"}.`}
           >
             <View className="gap-2">
               {filteredProducts.map((p) => {
@@ -307,15 +338,15 @@ export default function StockOpnameScreen() {
                 return (
                   <View
                     key={pid}
-                    className="border-border/60 flex-row items-center justify-between border-b py-3 last:border-b-0 hover:bg-panel/40 px-2 rounded-lg transition-colors gap-3"
+                    className="border-border/60 flex-col sm:flex-row sm:items-center sm:justify-between border-b py-3 last:border-b-0 hover:bg-panel/40 px-2 rounded-lg transition-colors gap-2"
                   >
                     <View className="flex-1 min-w-0">
-                      <View className="flex-row items-center gap-2">
-                        <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
+                      <View className="flex-row items-center gap-2 min-w-0">
+                        <Text className="text-sm font-semibold text-foreground flex-shrink" numberOfLines={1}>
                           {String(p.nama)}
                         </Text>
                         {merk ? (
-                          <View className="bg-panel border-border/60 rounded px-1.5 py-0.5 border">
+                          <View className="bg-panel border-border/60 rounded px-1.5 py-0.5 border shrink-0">
                             <Text className="text-[10px] font-medium text-muted-foreground">{merk}</Text>
                           </View>
                         ) : null}
@@ -325,16 +356,19 @@ export default function StockOpnameScreen() {
                       </Text>
                     </View>
 
-                    <View className="flex-row items-center gap-3 shrink-0">
-                      <View className="w-24">
-                        <Input
-                          value={physQtyStr}
-                          onChangeText={(v) => handleCountChange(pid, v.replace(/\D/g, ""))}
-                          keyboardType="numeric"
-                          className="h-10 text-center font-bold"
-                        />
+                    <View className="flex-row items-center justify-between sm:justify-end gap-3 w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-border/30">
+                      <View className="flex-row items-center gap-2">
+                        <Text className="text-xs text-muted-foreground sm:hidden">Fisik:</Text>
+                        <View className="w-24">
+                          <Input
+                            value={physQtyStr}
+                            onChangeText={(v) => handleCountChange(pid, v.replace(/\D/g, ""))}
+                            keyboardType="numeric"
+                            className="h-9 sm:h-10 text-center font-bold"
+                          />
+                        </View>
                       </View>
-                      <View className="w-24 items-end">
+                      <View className="min-w-[80px] sm:w-24 items-end">
                         {diff === 0 ? (
                           <Text className="text-success text-xs sm:text-sm font-semibold">Cocok (0)</Text>
                         ) : diff < 0 ? (
@@ -444,7 +478,7 @@ export default function StockOpnameScreen() {
             <FormField
               label="Penjelasan Selisih Fisik"
               required
-              hint="Wajib menyertakan alasan untuk persetujuan Procurement"
+              hint="Wajib menyertakan alasan untuk persetujuan Procurement / Finance"
             >
               <Textarea
                 value={reason}
@@ -458,11 +492,11 @@ export default function StockOpnameScreen() {
           <View className="bg-warning/15 border border-warning/30 flex-row items-start gap-3 rounded-xl p-4">
             <AlertTriangle size={20} color={colors.warning} className="shrink-0 mt-0.5" />
             <Text className="text-warning text-xs leading-relaxed flex-1">
-              Penyesuaian stok opname wajib disetujui oleh Procurement sebelum saldo sistem dimutasi.
+              Penyesuaian stok opname wajib disetujui oleh Procurement atau Finance sebelum saldo sistem dimutasi.
             </Text>
           </View>
 
-          <Button size="lg" onPress={submitOpname} disabled={busy} className="w-full">
+          <Button size="lg" onPress={submitOpname} loading={busy} className="w-full">
             <Check size={18} color={colors.background} />
             <Text>{busy ? "Mengajukan..." : "Ajukan Penyesuaian Opname"}</Text>
           </Button>
@@ -504,7 +538,12 @@ export default function StockOpnameScreen() {
                 />
               </View>
             </FormField>
-            <FormField label="Serial Number Baru (Unit Pengganti)" required>
+            <FormField
+              label="Serial Number Baru (Unit Pengganti)"
+              required
+              error={newSnDuplicateError}
+              hint={checkingNewSnDb ? "Mengecek ketersediaan SN di sistem..." : undefined}
+            >
               <Input
                 value={newSn}
                 onChangeText={setNewSn}
@@ -515,7 +554,7 @@ export default function StockOpnameScreen() {
               <Textarea
                 value={replaceReason}
                 onChangeText={setReplaceReason}
-                placeholder="Contoh: Unit pengganti klaim retur supplier untuk kamera rusak"
+                placeholder="Contoh: Unit pengganti klaim retur pemasok untuk kamera rusak"
               />
             </FormField>
           </View>
@@ -523,7 +562,7 @@ export default function StockOpnameScreen() {
             <Button variant="outline" onPress={() => setReplacementOpen(false)} disabled={replaceBusy}>
               <Text>Batal</Text>
             </Button>
-            <Button onPress={handleReplacement} disabled={replaceBusy}>
+            <Button onPress={handleReplacement} disabled={replaceBusy || Boolean(newSnDuplicateError)}>
               <Text>{replaceBusy ? "Memproses..." : "Simpan Pergantian & Tambah Stok"}</Text>
             </Button>
           </DialogFooter>

@@ -11,24 +11,30 @@ interface ReportCardsTabProps {
   cards: ReportCardItem[];
   onDownload: (type: string, title: string, format: DownloadFormat) => void;
   onDownloadEfaktur: () => void;
+  onDownloadEfakturMasukan?: () => void;
 }
 
 export function ReportCardsTab({
   cards,
   onDownload,
   onDownloadEfaktur,
+  onDownloadEfakturMasukan,
 }: ReportCardsTabProps) {
   return (
     <View className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 w-full">
       {cards.map((rc) => (
         <View
           key={rc.title}
-          className="bg-card border-border rounded-xl border p-5 justify-between gap-4 w-full"
+          className="bg-card border-border rounded-xl border p-5 justify-between gap-4 w-full overflow-hidden"
         >
           <View className="gap-1.5">
-            <View className="flex-row items-center justify-between gap-2">
-              <Text className="text-base font-semibold flex-1">{rc.title}</Text>
-              {rc.badge ? <Pill label={rc.badge} tone="primary" /> : null}
+            <View className="flex-row items-start justify-between gap-2">
+              <Text className="text-base font-semibold flex-1 min-w-0">{rc.title}</Text>
+              {rc.badge ? (
+                <View className="shrink-0">
+                  <Pill label={rc.badge} tone="primary" />
+                </View>
+              ) : null}
             </View>
             <Text className="text-text-secondary text-sm">{rc.desc}</Text>
             <View className="bg-panel/40 border-border mt-2 rounded-lg border p-2.5">
@@ -41,10 +47,14 @@ export function ReportCardsTab({
               <Button
                 size="sm"
                 className="flex-1 flex-row items-center justify-center gap-2"
-                onPress={onDownloadEfaktur}
+                onPress={rc.efakturType === "masukan" ? (onDownloadEfakturMasukan || onDownloadEfaktur) : onDownloadEfaktur}
               >
                 <FileSpreadsheet size={15} color={colors.background} />
-                <Text className="text-xs font-semibold">Download CSV E-Faktur DJP</Text>
+                <Text className="text-xs font-semibold">
+                  {rc.efakturType === "masukan"
+                    ? "Download CSV E-Faktur (Pajak Masukan)"
+                    : "Download CSV E-Faktur (Pajak Keluaran)"}
+                </Text>
               </Button>
             </View>
           ) : (

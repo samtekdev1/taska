@@ -4,7 +4,7 @@ import { useRouter } from "expo-router";
 import { Calendar as CalendarIcon, CheckCircle2, ChevronRight, Plus } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
-import { Panel } from "@/components/taska/basics";
+import { Panel } from "@/components/akuntra/basics";
 import { useApp } from "@/store/app-store";
 import { api, queryString } from "@/services/api";
 import { colors } from "@/tokens";
@@ -84,7 +84,7 @@ export function TodayAgendaCard({ refreshKey }: { refreshKey?: number }) {
         title="Agenda & Jadwal Hari Ini"
         subtitle={dateStr}
         right={
-          <View className="flex-row flex-wrap items-center gap-2">
+          <>
             {canViewAll ? (
               <View className="flex-row items-center bg-muted/50 rounded-lg p-0.5 border border-border/40">
                 <Pressable
@@ -154,16 +154,16 @@ export function TodayAgendaCard({ refreshKey }: { refreshKey?: number }) {
               <Plus size={14} color="#fff" />
               <Text className="text-xs">Buat Agenda</Text>
             </Button>
-          </View>
+          </>
         }
       >
         {todayItems.length === 0 ? (
           <View className="flex-row items-center justify-between py-2.5 px-1">
-            <View className="flex-row items-center gap-3">
-              <View className="size-10 rounded-xl bg-success/10 items-center justify-center">
+            <View className="flex-1 min-w-0 flex-row items-center gap-3">
+              <View className="size-10 shrink-0 rounded-xl bg-success/10 items-center justify-center">
                 <CheckCircle2 size={20} color={colors.success} />
               </View>
-              <View className="flex-1">
+              <View className="flex-1 min-w-0">
                 <Text className="text-sm font-semibold text-foreground">
                   {loading ? "Memuat agenda hari ini..." : "Tidak ada agenda terjadwal untuk hari ini"}
                 </Text>
@@ -184,7 +184,7 @@ export function TodayAgendaCard({ refreshKey }: { refreshKey?: number }) {
             ))}
 
             {todayItems.length > 4 ? (
-              <View className="pt-1 flex-row items-center justify-between">
+              <View className="pt-1 flex-row flex-wrap items-center justify-between gap-2">
                 <Pressable
                   onPress={() => setExpanded(!expanded)}
                   className="py-1 px-2"

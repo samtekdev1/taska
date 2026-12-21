@@ -3,8 +3,8 @@ import { View, ScrollView, Pressable } from "react-native";
 import { Text } from "@/components/ui/text";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Panel } from "@/components/taska/basics";
-import { Plus, Search, ChevronLeft, ChevronRight, ArrowRight, Trash2 } from "lucide-react-native";
+import { Panel } from "@/components/akuntra/basics";
+import { Plus, Search, ChevronLeft, ChevronRight, ArrowRight, Pencil, Trash2, RefreshCw } from "lucide-react-native";
 import { colors } from "@/tokens";
 import { rupiah } from "@/lib/format";
 import { CoaTrialBalanceRow } from "@/lib/accounting";
@@ -12,6 +12,7 @@ import { COA_CATEGORIES } from "../types";
 
 interface CoaTabProps {
   onOpenCreateCoa: () => void;
+  onRefresh?: () => void;
   coaQuery: string;
   setCoaQuery: (v: string) => void;
   setCoaPage: React.Dispatch<React.SetStateAction<number>>;
@@ -24,11 +25,14 @@ interface CoaTabProps {
   COA_PAGE_SIZE: number;
   setCoaPageSize?: (s: number) => void;
   onSelectLedger: (code: string) => void;
+  canEditCoa?: boolean;
+  onEditCoa?: (acc: CoaTrialBalanceRow) => void;
   onDeleteCoa: (acc: CoaTrialBalanceRow) => void;
 }
 
 export function CoaTab({
   onOpenCreateCoa,
+  onRefresh,
   coaQuery,
   setCoaQuery,
   setCoaPage,
@@ -41,6 +45,8 @@ export function CoaTab({
   COA_PAGE_SIZE,
   setCoaPageSize,
   onSelectLedger,
+  canEditCoa = false,
+  onEditCoa,
   onDeleteCoa,
 }: CoaTabProps) {
   return (
@@ -49,52 +55,59 @@ export function CoaTab({
         title="Bagan Akun Standar & Saldo (Chart of Accounts / COA)"
         subtitle="Daftar master akun akuntansi resmi PT Ghina Multi Prima beserta mutasi dan saldo akhir"
         right={
-          <Button size="sm" onPress={onOpenCreateCoa} className="gap-1.5 h-8">
-            <Plus size={14} color={colors.background} />
-            <Text className="text-xs font-semibold">+ Tambah Akun</Text>
-          </Button>
+          <View className="flex-row items-center gap-2">
+            {onRefresh && (
+              <Button size="sm" variant="outline" onPress={onRefresh} className="gap-1.5 h-8">
+                <RefreshCw size={13} color={colors.text} />
+                <Text className="text-xs">Refresh</Text>
+              </Button>
+            )}
+            <Button size="sm" onPress={onOpenCreateCoa} className="gap-1.5 h-8">
+              <Plus size={14} color={colors.background} />
+              <Text className="text-xs font-semibold">+ Tambah Akun</Text>
+            </Button>
+          </View>
         }
       >
         <View className="gap-3">
-          <View className="flex-row flex-wrap items-center justify-between gap-2">
-            <View className="flex-row items-center gap-2 flex-1 min-w-[240px]">
-              <Search size={15} color={colors.textSecondary} />
-              <Input
-                value={coaQuery}
-                onChangeText={(t) => {
-                  setCoaQuery(t);
+          <View className="flex-row items-center gap-2 w-full bg-card border border-border/80 rounded-xl px-3 h-10 shadow-sm">
+            <Search size={15} color={colors.textSecondary} />
+            <Input
+              value={coaQuery}
+              onChangeText={(t) => {
+                setCoaQuery(t);
+                setCoaPage(1);
+              }}
+              placeholder="Cari kode akun atau nama akun..."
+              className="flex-1 h-8 text-xs border-0 bg-transparent px-0 shadow-none"
+            />
+          </View>
+
+          <View className="flex-row flex-wrap items-center gap-1.5 py-1 w-full" style={{ width: "100%", flexWrap: "wrap" }}>
+            {["Semua", ...COA_CATEGORIES].map((cat) => (
+              <Pressable
+                key={cat}
+                onPress={() => {
+                  setCoaCategoryFilter(cat);
                   setCoaPage(1);
                 }}
-                placeholder="Cari kode akun atau nama akun..."
-                className="flex-1 h-9 text-xs"
-              />
-            </View>
-            <View className="flex-row flex-wrap gap-1.5">
-              {["Semua", ...COA_CATEGORIES].map((cat) => (
-                <Pressable
-                  key={cat}
-                  onPress={() => {
-                    setCoaCategoryFilter(cat);
-                    setCoaPage(1);
-                  }}
+                className={
+                  coaCategoryFilter === cat
+                    ? "bg-primary/20 border-primary rounded-md border px-2.5 py-1"
+                    : "bg-panel border-border rounded-md border px-2.5 py-1"
+                }
+              >
+                <Text
                   className={
                     coaCategoryFilter === cat
-                      ? "bg-primary/20 border-primary rounded-md border px-2.5 py-1"
-                      : "bg-panel border-border rounded-md border px-2.5 py-1"
+                      ? "text-primary text-xs font-semibold"
+                      : "text-muted-foreground text-xs"
                   }
                 >
-                  <Text
-                    className={
-                      coaCategoryFilter === cat
-                        ? "text-primary text-xs font-semibold"
-                        : "text-muted-foreground text-xs"
-                    }
-                  >
-                    {cat}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
+                  {cat}
+                </Text>
+              </Pressable>
+            ))}
           </View>
 
           <ScrollView
@@ -112,7 +125,7 @@ export function CoaTab({
                 <Text className="w-[130px] text-xs font-bold text-right pr-4">Mutasi Debit</Text>
                 <Text className="w-[130px] text-xs font-bold text-right pr-4">Mutasi Kredit</Text>
                 <Text className="w-[150px] text-xs font-bold text-right pr-8">Saldo Akhir</Text>
-                <Text className="w-[190px] text-xs font-bold text-center pl-4">Aksi</Text>
+                <Text className="w-[250px] text-xs font-bold text-center pl-4">Aksi</Text>
               </View>
               {(pagedCoa || []).map((acc) => {
                 if (!acc) return null;
@@ -201,16 +214,27 @@ export function CoaTab({
                     <Text className="w-[150px] text-xs font-bold font-mono text-right text-primary pr-8">
                       {rupiah(acc.endingBalance)}
                     </Text>
-                    <View className="w-[190px] flex-row items-center justify-center gap-2 pl-4">
+                    <View className="w-[250px] flex-row items-center justify-center gap-1.5 pl-4">
                       <Button
                         size="sm"
                         variant="ghost"
                         onPress={() => onSelectLedger(code)}
-                        className="h-7 px-2.5 flex-row items-center gap-1 border border-border/60"
+                        className="h-7 px-2 flex-row items-center gap-1 border border-border/60"
                       >
                         <ArrowRight size={12} color={colors.primary} />
                         <Text className="text-[11px] text-primary font-medium">Buku Besar</Text>
                       </Button>
+                      {canEditCoa && onEditCoa && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => onEditCoa(acc)}
+                          className="h-7 px-2 flex-row items-center gap-1 border border-border/60"
+                        >
+                          <Pencil size={12} color={colors.text} />
+                          <Text className="text-[11px] text-foreground font-medium">Edit</Text>
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="ghost"

@@ -1,77 +1,86 @@
 import * as React from "react";
 import { View, Pressable } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
-import { ArrowLeft, ArrowRight, Check, Plus, Trash2 } from "lucide-react-native";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Boxes,
+  Briefcase,
+  Building2,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Plus,
+  Search,
+  ShoppingBag,
+  Trash2,
+  Truck,
+  Warehouse,
+  type LucideIcon,
+} from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Text } from "@/components/ui/text";
-import { PageHeader, Panel, FormField } from "@/components/taska/basics";
-import { Stepper } from "@/components/taska/stepper";
-import { SearchableSelect, MultiSelect, formatThousands, QuickAddSupplierDialog } from "@/components/taska/dialogs";
-import { FileUploader, type FileUploaderHandle } from "@/components/taska/file-uploader";
+import { PageHeader, Panel, FormField } from "@/components/akuntra/basics";
+import { Stepper } from "@/components/akuntra/stepper";
+import { FlowTracker } from "@/components/akuntra/flow-tracker";
+import { evaluatePurchase, purchaseKind } from "@/lib/purchase-flow";
+import {
+  SearchableSelect,
+  PRODUCT_UNITS,
+  MultiSelect,
+  QuickAddSupplierDialog,
+  DatePicker,
+  SupplierSelect,
+  findSupplierMatch,
+  cleanSupplierName,
+  ProjectSelect,
+  ProductSelect,
+} from "@/components/akuntra/dialogs";
+import { FileUploader, type FileUploaderHandle } from "@/components/akuntra/file-uploader";
 import { useApp } from "@/store/app-store";
 import type { Row } from "@/constants/modules";
-import { rupiah } from "@/lib/format";
+import {
+  rupiah,
+  formatDecimalId,
+  parseDecimalId,
+} from "@/lib/format";
 import { colors } from "@/tokens";
 
-const STEPS = [
-  "Tujuan, Sumber & Pembayaran",
-  "Pilih Barang (Master / Non-Master)",
-  "Ringkasan & Konfirmasi",
+/**
+ * Form permintaan barang — dibuat sesederhana mungkin untuk orang baru:
+ *   1. Untuk apa?   (proyek / stok gudang / kantor)  +  dapat dari mana? (stok / toko / supplier)
+ *   2. Barang apa saja?  (cari dari katalog, atau ketik barang baru)
+ *   3. Cek & kirim
+ */
+
+const STEPS = ["Untuk apa?", "Barang apa saja?", "Cek & kirim"];
+
+type Purpose = "PROJECT" | "STOK" | "INTERNAL";
+type Source = "GUDANG" | "RETAIL" | "SUPPLIER";
+
+const PURPOSES: { key: Purpose; label: string; desc: string; icon: LucideIcon }[] = [
+  { key: "PROJECT", label: "Proyek", desc: "Barang untuk dipasang / dipakai di proyek", icon: Briefcase },
+  { key: "STOK", label: "Stok gudang", desc: "Menambah persediaan di gudang", icon: Warehouse },
+  { key: "INTERNAL", label: "Kantor", desc: "Perlengkapan & operasional kantor", icon: Building2 },
 ];
 
-const PROCUREMENT_MODES = [
-  {
-    key: "PROJECT_SUPPLIER",
-    label: "Pengadaan Project (via Supplier / PO)",
-    costType: "Project",
-    source: "SUPPLIER",
-    desc: "Beli barang untuk kebutuhan Project melalui PO Supplier → Masuk HPP Project (5101)",
-  },
-  {
-    key: "PROJECT_RETAIL",
-    label: "Pengadaan Project (Beli dari Ritel / Toko)",
-    costType: "Project",
-    source: "RETAIL",
-    desc: "Beli barang untuk Project dari toko ritel/marketplace (bisa barang non-master) → Masuk HPP Project (5101)",
-  },
-  {
-    key: "PROJECT_STOCK",
-    label: "Ambil Stok Gudang untuk Project",
-    costType: "Project",
-    source: "GUDANG",
-    desc: "Ambil barang yang sudah ada di stok gudang untuk dialokasikan ke project (Pilih SN gudang)",
-  },
-  {
-    key: "STOK_RETAIL",
-    label: "Pembelian Ritel / Stok Gudang",
-    costType: "Stok",
-    source: "RETAIL",
-    desc: "Beli barang untuk stok/dijual kembali (Retail) → Masuk Aset Persediaan Barang Dagang (1200)",
-  },
-  {
-    key: "STOK_SUPPLIER",
-    label: "Restock Gudang (via Supplier / PO)",
-    costType: "Stok",
-    source: "SUPPLIER",
-    desc: "Pengadaan stok gudang lewat PO Supplier → Masuk Aset Persediaan Barang Dagang (1200)",
-  },
-  {
-    key: "INTERNAL",
-    label: "Kebutuhan Internal / Operasional Lainnya",
-    costType: "Internal",
-    source: "RETAIL",
-    desc: "Kebutuhan perlengkapan internal kantor/operasional",
-  },
-];
-
-const COST_TYPE_MAP: Record<string, string> = {
-  Project: "PROJECT",
-  Stok: "STOK",
-  Internal: "INTERNAL",
-  Lainnya: "LAINNYA",
+const SOURCES: Record<Source, { label: string; desc: string; icon: LucideIcon }> = {
+  GUDANG: { label: "Ambil dari stok gudang", desc: "Barang sudah ada di gudang — tidak perlu beli", icon: Boxes },
+  RETAIL: { label: "Beli di toko / online", desc: "Beli langsung, Finance yang membayar", icon: ShoppingBag },
+  SUPPLIER: { label: "Pesan ke supplier", desc: "Dibuatkan PO resmi oleh Procurement", icon: Truck },
 };
+
+/** Sumber yang masuk akal per tujuan. */
+const SOURCES_FOR: Record<Purpose, Source[]> = {
+  PROJECT: ["GUDANG", "RETAIL", "SUPPLIER"],
+  STOK: ["RETAIL", "SUPPLIER"],
+  INTERNAL: ["RETAIL"],
+};
+
+const COST_TYPE: Record<Purpose, string> = { PROJECT: "PROJECT", STOK: "STOK", INTERNAL: "INTERNAL" };
+const PURPOSE_LABEL: Record<Purpose, string> = { PROJECT: "Proyek", STOK: "Restock gudang", INTERNAL: "Kebutuhan kantor" };
 
 interface CustomItemRow {
   id: string;
@@ -80,12 +89,101 @@ interface CustomItemRow {
   qty: string;
   hargaBeli: string;
   berSN?: boolean;
+  isProjectConsumable?: boolean;
+  merk?: string;
+  sku?: string;
+  kategori?: string;
+  hargaJual?: string;
+}
+
+interface SelectedItemRow {
+  isCustom: boolean;
+  isProjectConsumable?: boolean;
+  customId?: string;
+  productId?: number;
+  nama: string;
+  merk: any;
+  sku?: string;
+  kategori?: string;
+  hargaJual?: string;
+  satuan: string;
+  berSN: boolean;
+  availSns: string[];
+  chosenSns: string[];
+  hargaBeli: number;
+  qty: number;
+  stock: number;
+  subtotal: number;
+}
+
+function generateAutoSku(sku?: string): string {
+  if (sku && sku.trim()) return sku.trim().toUpperCase();
+  const timePart = Date.now().toString().slice(-6);
+  const randPart = Math.floor(Math.random() * 100);
+  return `SKU-${timePart}-${randPart}`;
+}
+
+function generateCustomItemId(): string {
+  return `CUST-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** Kartu pilihan besar (satu ketukan). */
+function ChoiceCard({
+  active,
+  onPress,
+  icon: Icon,
+  label,
+  desc,
+}: {
+  active: boolean;
+  onPress: () => void;
+  icon: LucideIcon;
+  label: string;
+  desc: string;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="radio"
+      accessibilityState={{ checked: active }}
+      className={`flex-1 min-w-[150px] flex-row items-center gap-3 rounded-xl border p-3 ${
+        active ? "bg-primary/10 border-primary" : "bg-card border-border/70 active:bg-muted"
+      }`}
+    >
+      <View className={`size-9 rounded-lg items-center justify-center ${active ? "bg-primary" : "bg-muted"}`}>
+        <Icon size={18} color={active ? "#fff" : colors.muted} />
+      </View>
+      <View className="flex-1">
+        <Text className={`text-sm font-semibold ${active ? "text-primary" : "text-foreground"}`}>{label}</Text>
+        <Text className="text-[11px] text-muted-foreground">{desc}</Text>
+      </View>
+      {active ? <Check size={16} color={colors.primary} /> : null}
+    </Pressable>
+  );
+}
+
+/** Tombol kembali / lanjut di bawah tiap langkah. */
+function Footer({ onBack, next }: { onBack?: () => void; next: React.ReactNode }) {
+  return (
+    <View className="mt-2 flex-row items-center justify-between gap-2">
+      {onBack ? (
+        <Button variant="outline" onPress={onBack}>
+          <ArrowLeft size={16} color={colors.text} />
+          <Text>Kembali</Text>
+        </Button>
+      ) : (
+        <View />
+      )}
+      {next}
+    </View>
+  );
 }
 
 export default function NewPurchaseRequestScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ projectId?: string }>();
-  const { data, user, addRow, toast } = useApp();
+  const { data, user, can, addRow, toast } = useApp();
+  const hidePrice = !can("purchase-requests", "P");
 
   const products: Row[] = React.useMemo(() => data.products ?? [], [data.products]);
   const projects: Row[] = React.useMemo(() => data.projects ?? [], [data.projects]);
@@ -102,40 +200,51 @@ export default function NewPurchaseRequestScreen() {
       const found = projects.find((p) => String(p.id) === String(params.projectId));
       if (found?.nama) return String(found.nama);
     }
-    return projects[0]?.nama ? String(projects[0].nama) : "";
+    return "";
   }, [params.projectId, projects]);
 
-  const [procModeKey, setProcModeKey] = React.useState("PROJECT_SUPPLIER");
-  const activeMode = PROCUREMENT_MODES.find((m) => m.key === procModeKey) ?? PROCUREMENT_MODES[0]!;
-  const costType = activeMode.costType;
-  const procurementSource = activeMode.source;
+  // ── Langkah 1: untuk apa & dari mana ──
+  const [purpose, setPurpose] = React.useState<Purpose>("PROJECT");
+  const [sourceChoice, setSourceChoice] = React.useState<Source>("SUPPLIER");
+  const allowedSources = SOURCES_FOR[purpose];
+  const procurementSource: Source = allowedSources.includes(sourceChoice) ? sourceChoice : allowedSources[0]!;
+  const isProject = purpose === "PROJECT";
+  const isStockTakeMode = procurementSource === "GUDANG";
 
   const [projectId, setProjectId] = React.useState(initialProj);
   const [supplierName, setSupplierName] = React.useState("");
   const [quickSupplierOpen, setQuickSupplierOpen] = React.useState(false);
   const [paymentMethod, setPaymentMethod] = React.useState<"KAS" | "UTANG">("UTANG");
   const [dueDate, setDueDate] = React.useState<string>(() => {
+    // Tanggal lokal (bukan UTC) supaya tidak mundur sehari di WIB sebelum jam 07.00.
     const d = new Date();
     d.setMonth(d.getMonth() + 1);
-    return d.toISOString().slice(0, 10);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   });
-  const [otherDesc, setOtherDesc] = React.useState("");
 
-  // Step 2: Master items start EMPTY (fixes pre-selected Konektor RJ45 bug)
+  // ── Langkah 2: barang ──
   const [selectedNames, setSelectedNames] = React.useState<string[]>([]);
   const [itemQuantities, setItemQuantities] = React.useState<Record<string, string>>({});
   const [itemPrices, setItemPrices] = React.useState<Record<string, string>>({});
   const [itemSerials, setItemSerials] = React.useState<Record<string, string[]>>({});
-  const [catFilter, setCatFilter] = React.useState<string>("Semua");
 
-  // Step 2: Non-master (custom / retail) items
   const [customItems, setCustomItems] = React.useState<CustomItemRow[]>([]);
+  const [newOpen, setNewOpen] = React.useState(false);
+  const [moreOpen, setMoreOpen] = React.useState(false);
   const [newCustomName, setNewCustomName] = React.useState("");
+  const [newCustomMerk, setNewCustomMerk] = React.useState("");
+  const [newCustomSku, setNewCustomSku] = React.useState("");
+  const [newCustomCategory, setNewCustomCategory] = React.useState("");
   const [newCustomUnit, setNewCustomUnit] = React.useState("unit");
   const [newCustomQty, setNewCustomQty] = React.useState("1");
   const [newCustomPrice, setNewCustomPrice] = React.useState("");
+  const [newCustomSellPrice, setNewCustomSellPrice] = React.useState("");
   const [newCustomBerSN, setNewCustomBerSN] = React.useState(false);
+  /** Barang pakai habis untuk project (paku, selotip, dll) — tidak masuk master stok. */
+  const [newCustomConsumable, setNewCustomConsumable] = React.useState(false);
+  const [ppnMode, setPpnMode] = React.useState<"none" | "exclude" | "include">("none");
 
+  // ── Langkah 3 ──
   const [tujuan, setTujuan] = React.useState("");
 
   const categoryOptions = React.useMemo(() => {
@@ -144,21 +253,20 @@ export default function NewPurchaseRequestScreen() {
       .map((c: any) => String(c.nama || c.name || "").trim())
       .filter(Boolean);
     const fromProducts = products.map((p) => String(p.kategori || "").trim()).filter(Boolean);
-    return ["Semua", ...Array.from(new Set([...fromMaster, ...fromProducts]))];
+    return Array.from(new Set([...fromMaster, ...fromProducts]));
   }, [data.productCategories, products]);
 
-  const selectedMasterItems = selectedNames.map((name) => {
+  const selectedMasterItems: SelectedItemRow[] = selectedNames.map((name) => {
     const prod = products.find((p) => p.nama === name);
     const stockAvailable = prod
       ? stockSummary
           .filter((s: any) => String(s.productId) === String(prod.id))
           .reduce((a: number, s: any) => a + Number(s.saldo ?? 0), 0)
       : 0;
-    const isTakeFromStock = procurementSource === "GUDANG";
-    const chosenSns = isTakeFromStock ? (itemSerials[name] ?? []) : [];
-    const q = isTakeFromStock && prod?.berSN && chosenSns.length > 0 ? chosenSns.length : (Number(itemQuantities[name]) || 1);
+    const chosenSns = isStockTakeMode ? (itemSerials[name] ?? []) : [];
+    const q = isStockTakeMode && prod?.berSN && chosenSns.length > 0 ? chosenSns.length : (Number(itemQuantities[name]) || 1);
     const defaultPrice = Number(prod?.hargaBeli ?? 0);
-    const unitPrice = itemPrices[name] !== undefined ? (Number(itemPrices[name]) || 0) : defaultPrice;
+    const unitPrice = itemPrices[name] !== undefined ? parseDecimalId(itemPrices[name]) : defaultPrice;
     const availSns = prod?.berSN
       ? serials
           .filter(
@@ -171,9 +279,13 @@ export default function NewPurchaseRequestScreen() {
       : [];
     return {
       isCustom: false,
+      isProjectConsumable: false,
       productId: prod?.id ? Number(prod.id) : undefined,
       nama: name,
       merk: prod?.merk || prod?.brand || "",
+      sku: prod?.sku ? String(prod.sku) : undefined,
+      kategori: prod?.kategori ? String(prod.kategori) : undefined,
+      hargaJual: prod?.hargaJual ? String(prod.hargaJual) : undefined,
       satuan: String(prod?.satuan || "unit"),
       berSN: !!prod?.berSN,
       availSns,
@@ -181,119 +293,191 @@ export default function NewPurchaseRequestScreen() {
       hargaBeli: unitPrice,
       qty: q,
       stock: stockAvailable,
-      subtotal: q * unitPrice,
+      subtotal: Math.round(q * unitPrice),
     };
   });
 
-  const mappedCustomItems = customItems.map((ci) => {
+  const mappedCustomItems: SelectedItemRow[] = customItems.map((ci) => {
     const q = Math.max(1, Number(ci.qty) || 1);
-    const unitPrice = Math.max(0, Number(ci.hargaBeli) || 0);
+    const unitPrice = Math.max(0, parseDecimalId(ci.hargaBeli));
     return {
       isCustom: true,
+      isProjectConsumable: !!ci.isProjectConsumable,
       customId: ci.id,
-      productId: undefined as number | undefined,
+      productId: undefined,
       nama: ci.nama,
-      merk: "Non-Master / Ritel",
+      merk: ci.merk || "",
+      sku: ci.sku,
+      kategori: ci.kategori,
+      hargaJual: ci.hargaJual,
       satuan: ci.satuan || "unit",
       berSN: !!ci.berSN,
-      availSns: [] as string[],
-      chosenSns: [] as string[],
+      availSns: [],
+      chosenSns: [],
       hargaBeli: unitPrice,
       qty: q,
       stock: 0,
-      subtotal: q * unitPrice,
+      subtotal: Math.round(q * unitPrice),
     };
   });
 
   const selectedItems = [...selectedMasterItems, ...mappedCustomItems];
-  const totalEstimatedCost = selectedItems.reduce((acc, it) => acc + it.subtotal, 0);
+  const itemsSubtotal = selectedItems.reduce((acc, it) => acc + it.subtotal, 0);
+  const effectivePpn = isStockTakeMode ? "none" : ppnMode;
+  const dppCost = effectivePpn === "include" ? Math.round(itemsSubtotal / 1.11) : itemsSubtotal;
+  const ppnCost = effectivePpn === "none" ? 0 : effectivePpn === "include" ? Math.max(0, itemsSubtotal - dppCost) : Math.round(itemsSubtotal * 0.11);
+  const totalEstimatedCost = effectivePpn === "exclude" ? itemsSubtotal + ppnCost : itemsSubtotal;
 
-  const isStockTakeMode = procurementSource === "GUDANG";
-  const isProjectAlloc = costType === "Project";
-  const debitAccountLabel = isStockTakeMode
-    ? "[5101] HPP Project (Alokasi Bahan Proyek dari Stok Gudang)"
-    : isProjectAlloc
-    ? "[5101] HPP Project (Pengadaan Bahan Proyek)"
-    : "[1200] Persediaan Barang Dagang (Aset)";
+  // Ritel selalu dibayar Finance dulu; hanya supplier yang bisa tempo. Ambil stok tanpa pembayaran.
+  const effectivePayment: "KAS" | "UTANG" | undefined =
+    procurementSource === "SUPPLIER" ? paymentMethod : procurementSource === "RETAIL" ? "KAS" : undefined;
+  const isAllConsumablesPreview = selectedItems.length > 0 && selectedItems.every((it: any) => it.isProjectConsumable);
+  const previewFlow = evaluatePurchase({
+    source: purchaseKind(procurementSource),
+    paymentMethod: effectivePayment,
+    rawStatus: "DIAJUKAN",
+    isPaid: false,
+    poCount: 0,
+    poApproved: false,
+    isProjectConsumable: isProject && isAllConsumablesPreview,
+  });
 
-  const creditAccountLabel = isStockTakeMode
-    ? "[1200] Persediaan Barang Dagang (Stok Gudang Berkurang — Tanpa Uang Keluar)"
-    : paymentMethod === "KAS"
-    ? "[1000.01] Kas / Bank (Pengeluaran Tunai)"
-    : "[210102] Hutang Usaha (Nota Bon Toko / Supplier)";
+  function resetNewItem() {
+    setNewCustomName("");
+    setNewCustomMerk("");
+    setNewCustomSku("");
+    setNewCustomCategory("");
+    setNewCustomUnit("unit");
+    setNewCustomQty("1");
+    setNewCustomPrice("");
+    setNewCustomSellPrice("");
+    setNewCustomBerSN(false);
+    setNewCustomConsumable(false);
+    setMoreOpen(false);
+  }
 
   function handleAddCustomItem() {
     const trimmed = newCustomName.trim();
     if (!trimmed) {
-      toast("Masukkan nama barang non-master terlebih dahulu", "danger");
+      toast("Isi nama barangnya dulu", "danger");
       return;
     }
     setCustomItems((prev) => [
       ...prev,
       {
-        id: `CUST-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: generateCustomItemId(),
         nama: trimmed,
+        merk: newCustomMerk.trim() || undefined,
+        sku: generateAutoSku(newCustomSku),
+        kategori: newCustomCategory.trim() || categoryOptions[0] || "Umum",
         satuan: newCustomUnit.trim() || "unit",
         qty: newCustomQty.replace(/\D/g, "") || "1",
-        hargaBeli: newCustomPrice.replace(/\D/g, "") || "0",
-        berSN: newCustomBerSN,
+        hargaBeli: newCustomPrice || "0",
+        hargaJual: newCustomSellPrice || "0",
+        berSN: newCustomBerSN && !newCustomConsumable,
+        isProjectConsumable: isProject && newCustomConsumable,
       },
     ]);
-    setNewCustomName("");
-    setNewCustomUnit("unit");
-    setNewCustomQty("1");
-    setNewCustomPrice("");
-    setNewCustomBerSN(false);
+    resetNewItem();
+    setNewOpen(false);
+  }
+
+  function removeItem(item: SelectedItemRow) {
+    if (item.isCustom) setCustomItems((prev) => prev.filter((c) => c.id !== item.customId));
+    else setSelectedNames((prev) => prev.filter((n) => n !== item.nama));
+  }
+
+  function setQty(item: SelectedItemRow, v: string) {
+    const clean = v.replace(/\D/g, "") || "1";
+    if (item.isCustom) setCustomItems((prev) => prev.map((c) => (c.id === item.customId ? { ...c, qty: clean } : c)));
+    else setItemQuantities((prev) => ({ ...prev, [item.nama]: clean }));
+  }
+
+  function setPrice(item: SelectedItemRow, v: string) {
+    const formatted = formatDecimalId(v);
+    if (item.isCustom) setCustomItems((prev) => prev.map((c) => (c.id === item.customId ? { ...c, hargaBeli: formatted } : c)));
+    else setItemPrices((prev) => ({ ...prev, [item.nama]: formatted }));
   }
 
   async function submit() {
     if (selectedItems.length === 0) {
-      toast("Pilih atau tambahkan minimal satu barang terlebih dahulu", "danger");
+      toast("Tambahkan minimal satu barang", "danger");
       return;
     }
     setBusy(true);
     try {
       const fileId = (await fileHandle.current?.flush()) ?? undefined;
-      const itemsPayload = selectedItems.map((it) => ({
+      const allConsumables = selectedItems.length > 0 && selectedItems.every((it: any) => it.isProjectConsumable);
+
+      // Barang baru (bukan pakai habis) otomatis didaftarkan ke Master Barang
+      const resolvedItems: any[] = [];
+      for (const it of selectedItems) {
+        let finalProdId = it.productId;
+        if (it.isCustom && !it.isProjectConsumable && !finalProdId) {
+          const createdProduct = await addRow("products", {
+            nama: it.nama,
+            sku: generateAutoSku(it.sku),
+            merk: it.merk || undefined,
+            kategori: it.kategori || "Umum",
+            satuan: it.satuan || "unit",
+            hargaBeli: it.hargaBeli,
+            hargaJual: Number(it.hargaJual) || 0,
+            berSN: !!it.berSN,
+            status: "AKTIF",
+          }).catch(() => null);
+          if (createdProduct?.id) finalProdId = Number(createdProduct.id);
+        }
+        resolvedItems.push({ ...it, productId: finalProdId });
+      }
+
+      const itemsPayload = resolvedItems.map((it: any) => ({
         productId: it.productId,
-        customName: it.isCustom ? it.nama : undefined,
-        customUnit: it.isCustom ? it.satuan : undefined,
+        customName: it.isCustom && !it.productId ? it.nama : undefined,
+        isConsumable: Boolean(it.isProjectConsumable),
+        customUnit: it.isCustom && !it.productId ? it.satuan : undefined,
         hasSerial: it.berSN,
         qty: it.qty,
         unitCost: it.hargaBeli,
-        serials: it.chosenSns.length > 0 ? it.chosenSns : undefined,
+        serials: it.chosenSns && it.chosenSns.length > 0 ? it.chosenSns : undefined,
       }));
       const itemDesc = selectedItems
         .map(
-          (it) =>
+          (it: any) =>
             `${it.nama} x ${it.qty}${it.satuan ? ` ${it.satuan}` : ""}${
               it.chosenSns.length > 0 ? ` (SN: ${it.chosenSns.join(", ")})` : ""
-            }`,
+            }${it.isProjectConsumable ? " [Pakai Habis]" : ""}`,
         )
         .join(", ");
 
-      const matchedSupplier = suppliers.find((s) => s.nama === supplierName);
+      const matchedSupplier = findSupplierMatch(suppliers, supplierName);
+      const supplierClean = matchedSupplier ? (matchedSupplier.nama || matchedSupplier.name) : cleanSupplierName(supplierName);
+      const matchedProj = projects.find((p) => p.nama === projectId || String(p.id) === String(projectId));
+      const defaultPurpose = `${PURPOSE_LABEL[purpose]} — ${SOURCES[procurementSource].label.toLowerCase()}`;
 
       await addRow("purchase-requests", {
         pemohon: user?.name || "Karyawan",
-        project: costType === "Project" ? projectId : "-",
-        costType: COST_TYPE_MAP[costType] || costType.toUpperCase(),
+        project: isProject ? (matchedProj?.nama || projectId) : "-",
+        projectId: isProject && matchedProj ? Number(matchedProj.id) : undefined,
+        costType: COST_TYPE[purpose],
         procurementSource,
-        paymentMethod,
-        dueDate: paymentMethod === "UTANG" ? (dueDate || undefined) : undefined,
-        supplier: supplierName || undefined,
-        supplierId: matchedSupplier?.id ? String(matchedSupplier.id) : undefined,
-        otherNote: costType === "Lainnya" || costType === "Internal" ? otherDesc : undefined,
-        purpose: tujuan || activeMode.label,
+        paymentMethod: effectivePayment ?? "KAS",
+        dueDate: effectivePayment === "UTANG" ? (dueDate || undefined) : undefined,
+        supplier: procurementSource === "SUPPLIER" ? supplierClean || undefined : undefined,
+        supplierId: procurementSource === "SUPPLIER" && matchedSupplier?.id ? String(matchedSupplier.id) : undefined,
+        otherNote: purpose === "INTERNAL" && tujuan ? tujuan : undefined,
+        purpose: tujuan.trim() || defaultPurpose,
         item: itemDesc,
         items: itemsPayload,
         estimasi: totalEstimatedCost,
+        ppnMode: effectivePpn,
+        isProjectConsumable: Boolean(allConsumables),
         fileId,
         status: "Diajukan",
       });
+      toast("Permintaan barang terkirim. Pantau prosesnya di halaman detail.");
       router.replace("/purchase-requests");
     } catch (e: any) {
-      toast(e?.message ?? "Gagal mengajukan request", "danger");
+      toast(e?.message ?? "Gagal mengirim permintaan", "danger");
     } finally {
       setBusy(false);
     }
@@ -301,565 +485,459 @@ export default function NewPurchaseRequestScreen() {
 
   return (
     <View className="w-full gap-5">
-      <PageHeader
-        back
-        title="Buat Request Barang"
-        subtitle="Pengajuan pengadaan barang project, pembelian ritel/toko, atau pengisian stok gudang"
-      />
+      <PageHeader back title="Minta Barang" subtitle="Isi 3 langkah singkat — tim terkait akan memprosesnya" />
 
-      <Stepper steps={STEPS} current={step} />
+      <Stepper steps={STEPS} current={step} onStepPress={(idx) => idx < step && setStep(idx)} />
 
+      {/* ───────── Langkah 1: Untuk apa? ───────── */}
       {step === 0 && (
-        <Panel title="Langkah 1: Tujuan Pengadaan, Sumber & Pembayaran">
-          <View className="gap-4">
-            <FormField label="Kategori & Sumber Pengadaan" required>
-              <View className="gap-2">
-                {PROCUREMENT_MODES.map((m) => {
-                  const active = procModeKey === m.key;
-                  return (
-                    <Pressable
-                      key={m.key}
-                      onPress={() => setProcModeKey(m.key)}
-                      className={`rounded-xl border p-3 ${
-                        active ? "bg-primary/10 border-primary" : "bg-card border-border/70"
-                      }`}
-                    >
-                      <View className="flex-row items-center justify-between">
-                        <Text className={`text-sm font-bold ${active ? "text-primary" : "text-foreground"}`}>
-                          {m.label}
-                        </Text>
-                        <View
-                          className={`px-2 py-0.5 rounded border ${
-                            m.costType === "Project"
-                              ? "bg-info/15 border-info/40"
-                              : "bg-emerald-500/15 border-emerald-500/40"
-                          }`}
-                        >
-                          <Text className="text-[10px] font-bold">
-                            {m.costType === "Project" ? "HPP PROJECT (5101)" : "ASET STOK (1200)"}
-                          </Text>
-                        </View>
-                      </View>
-                      <Text className="text-xs text-muted-foreground mt-1">{m.desc}</Text>
-                    </Pressable>
-                  );
-                })}
+        <Panel>
+          <View className="gap-5">
+            <View className="gap-2">
+              <Text className="text-sm font-semibold text-foreground">Barangnya untuk apa?</Text>
+              <View className="flex-row flex-wrap gap-2">
+                {PURPOSES.map((p) => (
+                  <ChoiceCard
+                    key={p.key}
+                    active={purpose === p.key}
+                    onPress={() => setPurpose(p.key)}
+                    icon={p.icon}
+                    label={p.label}
+                    desc={p.desc}
+                  />
+                ))}
               </View>
-            </FormField>
+            </View>
 
-            {costType === "Project" && (
-              <FormField label="Pilih Project" required hint="Barang yang dibeli akan dialokasikan ke HPP Project ini">
-                <SearchableSelect
+            {isProject ? (
+              <FormField label="Proyek yang mana?" required>
+                <ProjectSelect
                   value={projectId}
-                  onChange={setProjectId}
-                  options={projects.map((p) => String(p.nama))}
-                  placeholder="Pilih project terkait"
+                  allowClear={false}
+                  onChange={(p) => setProjectId(p?.nama ? String(p.nama) : "")}
+                  placeholder="Pilih proyek..."
                 />
               </FormField>
+            ) : null}
+
+            {allowedSources.length > 1 ? (
+              <View className="gap-2">
+                <Text className="text-sm font-semibold text-foreground">Barangnya didapat dari mana?</Text>
+                <View className="flex-row flex-wrap gap-2">
+                  {allowedSources.map((s) => (
+                    <ChoiceCard
+                      key={s}
+                      active={procurementSource === s}
+                      onPress={() => setSourceChoice(s)}
+                      icon={SOURCES[s].icon}
+                      label={SOURCES[s].label}
+                      desc={SOURCES[s].desc}
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : (
+              <Text className="text-xs text-muted-foreground">Dibeli langsung di toko / online, Finance yang membayar.</Text>
             )}
 
-            {!isStockTakeMode ? (
-              <>
-                <FormField
-                  label="Supplier / Toko Ritel (Opsional)"
-                  hint="Pilih supplier rekanan atau kosongkan jika beli langsung di toko ritel"
-                >
-                  <SearchableSelect
+            {procurementSource === "SUPPLIER" ? (
+              <View className="gap-3 rounded-xl border border-border/70 bg-muted/30 p-3">
+                <FormField label="Supplier (opsional)" hint="Kosongkan bila belum tahu — Procurement yang memilih">
+                  <SupplierSelect
                     value={supplierName}
-                    onChange={setSupplierName}
+                    onChange={(val) => setSupplierName(val)}
                     onAddNew={() => setQuickSupplierOpen(true)}
-                    addNewLabel="+ Tambah Supplier Baru"
-                    options={["-", ...suppliers.map((s) => String(s.nama))]}
-                    placeholder="Pilih supplier (opsional)..."
+                    addNewLabel="+ Tambah supplier baru"
+                    placeholder="Pilih supplier..."
                   />
                 </FormField>
-
-                <FormField
-                  label="Metode Pembayaran Pembelian"
-                  required
-                  hint="Pilih apakah transaksi dibayar langsung (tunai/lunas) atau tempo/utang (nota bon)"
-                >
-                  <View className="flex-row gap-2.5">
-                    <Pressable
-                      onPress={() => setPaymentMethod("KAS")}
-                      className={`flex-1 rounded-xl border p-3 ${
-                        paymentMethod === "KAS" ? "bg-primary/10 border-primary" : "bg-card border-border/70"
-                      }`}
-                    >
-                      <Text className={`text-sm font-bold ${paymentMethod === "KAS" ? "text-primary" : "text-foreground"}`}>
-                        Kas / Tunai (Lunas Langsung)
-                      </Text>
-                      <Text className="text-xs text-muted-foreground mt-0.5">
-                        Dibayar dulu oleh Finance, baru barang dikirim & masuk akuntansi
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => setPaymentMethod("UTANG")}
-                      className={`flex-1 rounded-xl border p-3 ${
-                        paymentMethod === "UTANG" ? "bg-primary/10 border-primary" : "bg-card border-border/70"
-                      }`}
-                    >
-                      <Text className={`text-sm font-bold ${paymentMethod === "UTANG" ? "text-primary" : "text-foreground"}`}>
-                        Utang / Tempo (Nota Toko / PO)
-                      </Text>
-                      <Text className="text-xs text-muted-foreground mt-0.5">
-                        Barang dikirim & diterima dulu, pelunasan hutang dibayar belakangan
-                      </Text>
-                    </Pressable>
+                <FormField label="Cara bayar ke supplier">
+                  <View className="flex-row gap-2">
+                    {(
+                      [
+                        { v: "UTANG", t: "Tempo", d: "Barang datang dulu, bayar belakangan" },
+                        { v: "KAS", t: "Tunai", d: "Dibayar dulu, baru barang dikirim" },
+                      ] as const
+                    ).map((o) => (
+                      <Pressable
+                        key={o.v}
+                        onPress={() => setPaymentMethod(o.v)}
+                        className={`flex-1 rounded-xl border p-2.5 ${paymentMethod === o.v ? "bg-primary/10 border-primary" : "bg-card border-border/70"}`}
+                      >
+                        <Text className={`text-sm font-semibold ${paymentMethod === o.v ? "text-primary" : "text-foreground"}`}>{o.t}</Text>
+                        <Text className="text-[11px] text-muted-foreground">{o.d}</Text>
+                      </Pressable>
+                    ))}
                   </View>
                 </FormField>
-
-                {paymentMethod === "UTANG" && (
-                  <FormField
-                    label="Tanggal Jatuh Tempo Utang"
-                    required
-                    hint="Batas waktu pelunasan utang ke toko/supplier (default 1 bulan). Pengingat akan muncul di kalender."
-                  >
-                    <Input
-                      keyboardType="numbers-and-punctuation"
-                      value={dueDate}
-                      onChangeText={(v) => setDueDate(v)}
-                    />
+                {paymentMethod === "UTANG" ? (
+                  <FormField label="Jatuh tempo">
+                    <DatePicker value={dueDate} onChange={(v) => setDueDate(v)} placeholder="Pilih tanggal" />
                   </FormField>
-                )}
-              </>
-            ) : (
-              <View className="bg-primary/10 border border-primary/30 rounded-xl p-3">
-                <Text className="text-xs font-semibold text-primary">
-                  ℹ️ Permintaan Stok Internal Gudang
-                </Text>
-                <Text className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                  Barang dialokasikan dari stok yang sudah tersedia di gudang untuk proyek. Tidak memerlukan pembayaran kas maupun hutang ke pihak eksternal.
-                </Text>
+                ) : null}
               </View>
-            )}
+            ) : null}
 
-            {/* Preview Jurnal Akuntansi */}
-            <View className="bg-panel/60 border-border rounded-xl border p-3 gap-1.5">
-              <Text className="text-xs font-bold uppercase tracking-wider text-primary">
-                Skema Pencatatan Akuntansi Otomatis
-              </Text>
-              <View className="flex-row justify-between items-center">
-                <Text className="text-xs text-muted-foreground">Pos DEBIT (Bertambah):</Text>
-                <Text className="text-xs font-semibold text-foreground">{debitAccountLabel}</Text>
-              </View>
-              <View className="flex-row justify-between items-center">
-                <Text className="text-xs text-muted-foreground">Pos KREDIT (Berkurang/Utang):</Text>
-                <Text className="text-xs font-semibold text-foreground">{creditAccountLabel}</Text>
-              </View>
-            </View>
-
-            {(costType === "Lainnya" || costType === "Internal") && (
-              <FormField label="Keterangan Tambahan" hint="Jelaskan kebutuhan pembelian internal">
-                <Textarea
-                  value={otherDesc}
-                  onChangeText={setOtherDesc}
-                  placeholder="Tulis tujuan dan justifikasi biaya"
-                />
-              </FormField>
-            )}
-
-            <View className="mt-4 flex-row justify-end">
-              <Button onPress={() => setStep(1)}>
-                <Text>Lanjut: Pilih Barang</Text>
-                <ArrowRight size={16} color={colors.background} />
-              </Button>
-            </View>
+            <Footer
+              next={
+                <Button
+                  onPress={() => {
+                    if (isProject && !projectId) return toast("Pilih proyeknya dulu", "danger");
+                    setStep(1);
+                  }}
+                >
+                  <Text>Lanjut</Text>
+                  <ArrowRight size={16} color={colors.background} />
+                </Button>
+              }
+            />
           </View>
         </Panel>
       )}
 
+      {/* ───────── Langkah 2: Barang apa saja? ───────── */}
       {step === 1 && (
-        <Panel title="Langkah 2: Pilih Barang Master atau Tambah Barang Non-Master (Ritel)">
+        <Panel>
           <View className="gap-4">
-            {/* Bagian A: Pilih dari Master Barang */}
-            <View className="bg-panel/30 border-border/70 rounded-xl border p-3.5 gap-3">
-              <Text className="text-xs font-bold uppercase tracking-wider text-primary">
-                A. Pilih dari Master Barang (Ber-SN maupun Non-SN)
+            {/* Cari dari katalog */}
+            <View className="gap-1.5">
+              <Text className="text-sm font-semibold text-foreground">
+                {isStockTakeMode ? "Pilih barang dari stok gudang" : "Cari barang di katalog"}
               </Text>
-              <FormField label="Filter Kategori Barang">
-                <SearchableSelect
-                  value={catFilter}
-                  onChange={setCatFilter}
-                  options={categoryOptions}
-                  placeholder="Pilih kategori barang"
-                />
-              </FormField>
-
-              <FormField
-                label="Pilih Barang Master"
-                hint="Kosong secara default — pilih satu atau beberapa barang dari katalog Master"
-              >
-                <MultiSelect
-                  values={selectedNames}
-                  onChange={(newNames) => {
-                    setSelectedNames(newNames);
-                    setItemQuantities((prev) => {
-                      const next = { ...prev };
-                      newNames.forEach((n) => {
-                        if (!next[n]) next[n] = "1";
-                      });
-                      return next;
-                    });
-                  }}
-                  options={(catFilter === "Semua" ? products : products.filter((p) => String(p.kategori || "").trim().toLowerCase() === catFilter.toLowerCase())).map((p) => `${p.nama}`)}
-                  placeholder="Klik untuk memilih barang dari Master..."
-                />
-              </FormField>
+              <ProductSelect
+                multiple
+                selectedNames={selectedNames}
+                onToggleMultiple={(prod) => {
+                  const name = String(prod.nama || prod.name);
+                  setSelectedNames((prev) => {
+                    if (prev.includes(name)) return prev.filter((n) => n !== name);
+                    setItemQuantities((qPrev) => ({ ...qPrev, [name]: qPrev[name] || "1" }));
+                    return [...prev, name];
+                  });
+                }}
+                placeholder="Ketuk untuk mencari & memilih barang..."
+              />
             </View>
 
-            {/* Bagian B: Tambah Barang Non-Master / Beli Ritel Manual (Khusus Pembelian Ritel) */}
-            {!isStockTakeMode && (
-              <View className="bg-panel/30 border-border/70 rounded-xl border p-3.5 gap-3">
-                <View>
-                  <Text className="text-xs font-bold uppercase tracking-wider text-info">
-                    B. Tambah Barang Non-Master (Beli Ritel / Ketik Manual)
-                  </Text>
-                  <Text className="text-xs text-muted-foreground mt-0.5">
-                    Gunakan ini jika barang dibeli dari ritel/toko dan belum ada di Master Barang (misal: Smartbox, aksesoris, material tambahan)
-                  </Text>
-                </View>
+            {/* Barang baru (belum ada di katalog) */}
+            {!isStockTakeMode ? (
+              newOpen ? (
+                <View className="gap-3 rounded-xl border border-primary/30 bg-primary/5 p-3">
+                  <Text className="text-sm font-semibold text-foreground">Barang baru</Text>
+                  <FormField label="Nama barang" required>
+                    <Input value={newCustomName} onChangeText={setNewCustomName} placeholder="Contoh: Kabel UTP Cat6 1 roll" autoFocus />
+                  </FormField>
+                  <View className="flex-row flex-wrap gap-2">
+                    <View className="w-24">
+                      <FormField label="Jumlah">
+                        <Input value={newCustomQty} onChangeText={(v) => setNewCustomQty(v.replace(/\D/g, ""))} keyboardType="numeric" placeholder="1" />
+                      </FormField>
+                    </View>
+                    <View className="w-28">
+                      <FormField label="Satuan">
+                        <SearchableSelect
+                          value={newCustomUnit}
+                          options={PRODUCT_UNITS}
+                          onChange={setNewCustomUnit}
+                          placeholder="unit"
+                          allowCustom
+                        />
+                      </FormField>
+                    </View>
+                    {!hidePrice ? (
+                      <View className="flex-1 min-w-[140px]">
+                        <FormField label="Perkiraan harga / satuan">
+                          <Input
+                            value={newCustomPrice}
+                            onChangeText={(v) => setNewCustomPrice(formatDecimalId(v))}
+                            keyboardType="decimal-pad"
+                            placeholder="Rp"
+                          />
+                        </FormField>
+                      </View>
+                    ) : null}
+                  </View>
 
-                <View className="flex-row flex-wrap gap-2 items-end">
-                  <View className="flex-1 min-w-[180px] gap-1">
-                    <Text className="text-xs text-muted-foreground">Nama Barang Non-Master</Text>
-                    <Input
-                      value={newCustomName}
-                      onChangeText={setNewCustomName}
-                      placeholder="Contoh: Smartbox Outdoor / Kabel Roll"
-                    />
-                  </View>
-                  <View className="w-20 gap-1">
-                    <Text className="text-xs text-muted-foreground">Qty</Text>
-                    <Input
-                      value={newCustomQty}
-                      onChangeText={(v) => setNewCustomQty(v.replace(/\D/g, ""))}
-                      keyboardType="numeric"
-                      placeholder="1"
-                    />
-                  </View>
-                  <View className="w-24 gap-1">
-                    <Text className="text-xs text-muted-foreground">Satuan</Text>
-                    <Input
-                      value={newCustomUnit}
-                      onChangeText={setNewCustomUnit}
-                      placeholder="unit/pcs"
-                    />
-                  </View>
-                  <View className="w-36 gap-1">
-                    <Text className="text-xs text-muted-foreground">Harga Satuan (Rp)</Text>
-                    <Input
-                      value={formatThousands(newCustomPrice)}
-                      onChangeText={(v) => setNewCustomPrice(v.replace(/\D/g, ""))}
-                      keyboardType="numeric"
-                      placeholder="Contoh: 250.000"
-                    />
-                  </View>
-                  <View className="gap-1">
-                    <Text className="text-xs text-muted-foreground">Lacak SN?</Text>
-                    <View className="flex-row gap-1 h-10 items-center">
+                  {isProject ? (
+                    <View className="flex-row flex-wrap gap-2">
                       <Button
                         size="sm"
-                        variant={newCustomBerSN ? "default" : "outline"}
-                        onPress={() => setNewCustomBerSN(true)}
-                        className="h-9 px-2.5"
+                        variant={newCustomConsumable ? "default" : "outline"}
+                        onPress={() => setNewCustomConsumable((v) => !v)}
                       >
-                        <Text className="text-xs">Ada SN</Text>
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant={!newCustomBerSN ? "default" : "outline"}
-                        onPress={() => setNewCustomBerSN(false)}
-                        className="h-9 px-2.5"
-                      >
-                        <Text className="text-xs">Non-SN</Text>
+                        <Text className="text-xs">
+                          {newCustomConsumable ? "✓ " : ""}Barang habis pakai (paku, selotip, dll)
+                        </Text>
                       </Button>
                     </View>
-                  </View>
-                  <Button size="sm" onPress={handleAddCustomItem} className="h-10 px-3">
-                    <Plus size={15} color="#fff" />
-                    <Text className="text-xs font-semibold text-white">Tambah</Text>
-                  </Button>
-                </View>
-              </View>
-            )}
+                  ) : null}
 
-            {selectedItems.length > 0 ? (
-              <View className="gap-3 pt-1">
-                <Text className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                  Daftar Barang Dipilih ({selectedItems.length} item)
-                </Text>
+                  <Pressable onPress={() => setMoreOpen((v) => !v)} className="flex-row items-center gap-1 self-start">
+                    {moreOpen ? <ChevronUp size={14} color={colors.primary} /> : <ChevronDown size={14} color={colors.primary} />}
+                    <Text className="text-xs font-semibold text-primary">{moreOpen ? "Sembunyikan detail" : "Detail lain (opsional)"}</Text>
+                  </Pressable>
+                  {moreOpen ? (
+                    <View className="gap-3">
+                      <View className="flex-row flex-wrap gap-2">
+                        <View className="flex-1 min-w-[140px]">
+                          <FormField label="Merk">
+                            <Input value={newCustomMerk} onChangeText={setNewCustomMerk} placeholder="Contoh: Belden" />
+                          </FormField>
+                        </View>
+                        <View className="flex-1 min-w-[140px]">
+                          <FormField label="Kategori">
+                            <SearchableSelect value={newCustomCategory} options={categoryOptions} onChange={setNewCustomCategory} placeholder="Pilih kategori" />
+                          </FormField>
+                        </View>
+                      </View>
+                      <View className="flex-row flex-wrap gap-2">
+                        <View className="flex-1 min-w-[140px]">
+                          <FormField label="Kode barang (SKU)" hint="Kosongkan = otomatis">
+                            <Input value={newCustomSku} onChangeText={setNewCustomSku} placeholder="Otomatis" />
+                          </FormField>
+                        </View>
+                        {!hidePrice ? (
+                          <View className="flex-1 min-w-[140px]">
+                            <FormField label="Perkiraan harga jual">
+                              <Input
+                                value={newCustomSellPrice}
+                                onChangeText={(v) => setNewCustomSellPrice(formatDecimalId(v))}
+                                keyboardType="decimal-pad"
+                                placeholder="Rp"
+                              />
+                            </FormField>
+                          </View>
+                        ) : null}
+                      </View>
+                      <View className="flex-row flex-wrap gap-2">
+                        <Button size="sm" variant={newCustomBerSN ? "default" : "outline"} onPress={() => setNewCustomBerSN((v) => !v)}>
+                          <Text className="text-xs">{newCustomBerSN ? "✓ " : ""}Punya nomor seri (SN)</Text>
+                        </Button>
+                      </View>
+                    </View>
+                  ) : null}
 
-                {selectedItems.map((item) => {
-                  const itemKey = item.isCustom ? (item as any).customId : item.nama;
-                  return (
-                    <View
-                      key={itemKey}
-                      className="bg-card border-border/70 rounded-xl border p-3.5 gap-2.5"
+                  <View className="flex-row justify-end gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onPress={() => {
+                        resetNewItem();
+                        setNewOpen(false);
+                      }}
                     >
-                      <View className="flex-row items-center justify-between">
-                        <View className="flex-row items-center gap-2 flex-1 pr-2">
-                          <Text className="text-sm font-bold text-foreground" numberOfLines={1}>
+                      <Text className="text-xs">Batal</Text>
+                    </Button>
+                    <Button size="sm" onPress={handleAddCustomItem}>
+                      <Plus size={14} color="#fff" />
+                      <Text className="text-xs font-semibold text-white">Tambahkan</Text>
+                    </Button>
+                  </View>
+                </View>
+              ) : (
+                <Pressable onPress={() => setNewOpen(true)} className="flex-row items-center gap-2 self-start py-1">
+                  <Search size={14} color={colors.primary} />
+                  <Text className="text-xs font-semibold text-primary">Barang tidak ada di katalog? Ketik barang baru</Text>
+                </Pressable>
+              )
+            ) : null}
+
+            {/* Daftar barang */}
+            {selectedItems.length === 0 ? (
+              <View className="items-center rounded-xl border border-dashed border-border p-6">
+                <Text className="text-xs text-muted-foreground text-center">Belum ada barang. Cari di katalog di atas.</Text>
+              </View>
+            ) : (
+              <View className="rounded-xl border border-border">
+                {selectedItems.map((item, idx) => {
+                  const key = item.isCustom ? item.customId! : item.nama;
+                  return (
+                    <View key={key} className={`p-3 gap-2 ${idx > 0 ? "border-t border-border/60" : ""}`}>
+                      <View className="flex-row items-start justify-between gap-2">
+                        <View className="flex-1 min-w-0">
+                          <Text className="text-sm font-medium text-foreground" numberOfLines={2}>
                             {item.nama}
                           </Text>
-                          <View
-                            className={`rounded px-1.5 py-0.5 border ${
-                              item.isCustom
-                                ? "bg-amber-500/15 border-amber-500/40"
-                                : item.berSN
-                                ? "bg-primary/15 border-primary/40"
-                                : "bg-panel border-border/60"
-                            }`}
-                          >
-                            <Text className="text-[10px] font-medium text-foreground">
-                              {item.isCustom
-                                ? `Non-Master · ${item.berSN ? "Ber-SN" : "Non-SN"}`
-                                : item.berSN
-                                ? "Master · Ber-SN"
-                                : `Master · Non-SN`}
-                            </Text>
-                          </View>
+                          <Text className="text-[11px] text-muted-foreground">
+                            {item.isCustom
+                              ? item.isProjectConsumable
+                                ? "Barang baru · habis pakai"
+                                : "Barang baru · otomatis masuk katalog"
+                              : `Stok gudang: ${item.stock} ${item.satuan}`}
+                          </Text>
                         </View>
-                        <Pressable
-                          onPress={() => {
-                            if (item.isCustom) {
-                              setCustomItems((prev) => prev.filter((c) => c.id !== (item as any).customId));
-                            } else {
-                              setSelectedNames((prev) => prev.filter((n) => n !== item.nama));
-                            }
-                          }}
-                          hitSlop={8}
-                          className="size-7 items-center justify-center rounded-lg hover:bg-danger/10 active:bg-danger/10"
-                        >
+                        <Pressable onPress={() => removeItem(item)} hitSlop={8} className="size-7 items-center justify-center rounded-lg active:bg-danger/10">
                           <Trash2 size={15} color={colors.danger} />
                         </Pressable>
                       </View>
 
-                      {!item.isCustom ? (
-                        <View className="bg-panel/40 border-border/60 rounded-lg border p-2 flex-row flex-wrap justify-between gap-1">
-                          <Text className="text-xs text-muted-foreground">
-                            Stok gudang: <Text className="font-semibold text-foreground">{item.stock} {item.satuan}</Text>
-                          </Text>
-                          <Text className="text-xs text-muted-foreground">
-                            Harga acuan: <Text className="font-semibold text-foreground">{rupiah(item.hargaBeli)} / {item.satuan}</Text>
-                          </Text>
-                        </View>
-                      ) : null}
-
-                      <View className="flex-row flex-wrap items-center justify-between gap-2 pt-1">
-                        <View className="flex-row items-center gap-2">
-                          <Text className="text-xs text-muted-foreground">Qty:</Text>
+                      <View className="flex-row flex-wrap items-center gap-2">
+                        <View className="flex-row items-center gap-1.5">
                           <Input
-                            value={
-                              item.isCustom
-                                ? String(item.qty)
-                                : (itemQuantities[item.nama] ?? "1")
-                            }
-                            onChangeText={(v) => {
-                              const clean = v.replace(/\D/g, "") || "1";
-                              if (item.isCustom) {
-                                setCustomItems((prev) =>
-                                  prev.map((c) => (c.id === (item as any).customId ? { ...c, qty: clean } : c)),
-                                );
-                              } else {
-                                setItemQuantities((prev) => ({ ...prev, [item.nama]: clean }));
-                              }
-                            }}
+                            value={item.isCustom ? String(item.qty) : (itemQuantities[item.nama] ?? "1")}
+                            onChangeText={(v) => setQty(item, v)}
                             keyboardType="numeric"
-                            className="w-20 h-9 text-center text-sm font-semibold"
+                            className="w-16 h-9 text-center text-sm"
+                            editable={!(isStockTakeMode && item.berSN && item.chosenSns.length > 0)}
                           />
                           <Text className="text-xs text-muted-foreground">{item.satuan}</Text>
                         </View>
-
-                        <View className="flex-row items-center gap-2">
-                          <Text className="text-xs text-muted-foreground">Harga Satuan:</Text>
-                          <Input
-                            value={formatThousands(item.hargaBeli)}
-                            onChangeText={(v) => {
-                              const clean = v.replace(/\D/g, "") || "0";
-                              if (item.isCustom) {
-                                setCustomItems((prev) =>
-                                  prev.map((c) => (c.id === (item as any).customId ? { ...c, hargaBeli: clean } : c)),
-                                );
-                              } else {
-                                setItemPrices((prev) => ({ ...prev, [item.nama]: clean }));
-                              }
-                            }}
-                            keyboardType="numeric"
-                            className="w-32 h-9 text-right text-sm font-semibold"
-                          />
-                        </View>
-
-                        <View className="items-end">
-                          <Text className="text-[11px] text-muted-foreground">Subtotal</Text>
-                          <Text className="text-sm font-bold text-primary">
-                            {rupiah(item.subtotal)}
-                          </Text>
-                        </View>
+                        {!isStockTakeMode && !hidePrice ? (
+                          <>
+                            <Text className="text-xs text-muted-foreground">×</Text>
+                            <Input
+                              value={item.isCustom ? (customItems.find((c) => c.id === item.customId)?.hargaBeli ?? formatDecimalId(item.hargaBeli)) : (itemPrices[item.nama] ?? formatDecimalId(item.hargaBeli))}
+                              onChangeText={(v) => setPrice(item, v)}
+                              keyboardType="decimal-pad"
+                              placeholder="Harga satuan"
+                              className="w-32 h-9 text-right text-sm"
+                            />
+                            <Text className="text-sm font-semibold text-foreground ml-auto">
+                              {rupiah(item.subtotal)}
+                            </Text>
+                          </>
+                        ) : null}
                       </View>
 
-                      {item.berSN && (
-                        <View className="pt-2 border-t border-border/50">
-                          {procurementSource === "GUDANG" ? (
-                            <FormField
-                              label={`Pilih Unit SN dari Stok Gudang (${item.availSns.length} unit tersedia)`}
-                            >
-                              <MultiSelect
-                                values={item.chosenSns}
-                                options={item.availSns}
-                                onChange={(sns) => {
-                                  setItemSerials((prev) => ({ ...prev, [item.nama]: sns }));
-                                  if (sns.length > 0) {
-                                    setItemQuantities((prev) => ({ ...prev, [item.nama]: String(sns.length) }));
-                                  }
-                                }}
-                                placeholder="Pilih unit SN dari gudang..."
-                              />
-                            </FormField>
-                          ) : (
-                            <View className="bg-primary/5 border border-primary/20 rounded-lg p-2.5">
-                              <Text className="text-xs text-muted-foreground leading-relaxed">
-                                ℹ️ <Text className="font-semibold text-foreground">Barang Ber-SN (Pengadaan Baru):</Text> Unit Serial Number tidak perlu dipilih sekarang karena barang belum ada di gudang. Unit SN akan diinput/discan oleh Gudang saat penerimaan barang fisik.
-                              </Text>
-                            </View>
-                          )}
-                        </View>
-                      )}
+                      {/* Ambil dari stok: pilih unit SN */}
+                      {isStockTakeMode && item.berSN ? (
+                        <MultiSelect
+                          values={item.chosenSns}
+                          options={item.availSns}
+                          onChange={(sns) => {
+                            setItemSerials((prev) => ({ ...prev, [item.nama]: sns }));
+                            if (sns.length > 0) setItemQuantities((prev) => ({ ...prev, [item.nama]: String(sns.length) }));
+                          }}
+                          placeholder={`Pilih nomor seri (${item.availSns.length} tersedia) — opsional`}
+                        />
+                      ) : null}
                     </View>
                   );
                 })}
+              </View>
+            )}
 
-                {/* Total Kalkulasi Card */}
-                <View className="bg-primary/10 border-primary/30 rounded-xl border p-3.5 flex-row justify-between items-center mt-1">
+            {/* PPN & total (bukan untuk ambil stok / role gudang) */}
+            {selectedItems.length > 0 && !isStockTakeMode && !hidePrice ? (
+              <View className="gap-3">
+                <View className="gap-1.5">
+                  <Text className="text-xs font-semibold text-foreground">Harga di atas sudah termasuk PPN?</Text>
+                  <View className="flex-row flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: "none", label: "Tidak ada PPN" },
+                        { id: "exclude", label: "Belum (+11%)" },
+                        { id: "include", label: "Sudah termasuk" },
+                      ] as const
+                    ).map((opt) => (
+                      <Pressable
+                        key={opt.id}
+                        onPress={() => setPpnMode(opt.id)}
+                        className={`rounded-full border px-3 py-1.5 ${ppnMode === opt.id ? "bg-primary border-primary" : "bg-card border-border"}`}
+                      >
+                        <Text className={`text-xs ${ppnMode === opt.id ? "text-white font-semibold" : "text-foreground"}`}>{opt.label}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+                <View className="flex-row items-center justify-between rounded-xl bg-primary/10 px-4 py-3">
                   <View>
-                    <Text className="text-xs font-semibold text-primary">Total Estimasi Pengadaan</Text>
-                    <Text className="text-xs text-muted-foreground">{selectedItems.length} macam barang</Text>
+                    <Text className="text-xs text-muted-foreground">Perkiraan total</Text>
+                    {effectivePpn !== "none" ? (
+                      <Text className="text-[11px] text-muted-foreground">
+                        {effectivePpn === "include" ? "Sudah termasuk" : "Termasuk"} PPN {rupiah(ppnCost)}
+                      </Text>
+                    ) : null}
                   </View>
                   <Text className="text-lg font-bold text-primary">{rupiah(totalEstimatedCost)}</Text>
                 </View>
               </View>
-            ) : (
-              <View className="bg-panel/40 border-border/60 rounded-xl border p-4 items-center">
-                <Text className="text-xs text-muted-foreground">
-                  Belum ada barang dipilih. Pilih dari Master Barang di atas atau tambahkan Barang Non-Master (Ritel).
-                </Text>
-              </View>
-            )}
+            ) : null}
 
-            <FormField label="Tujuan / Catatan Kebutuhan">
-              <Input
-                value={tujuan}
-                onChangeText={setTujuan}
-                placeholder="Contoh: Pengadaan Smartbox & CCTV Kantor RW / Stok Retail"
-              />
-            </FormField>
-
-            <View className="mt-4 flex-row justify-between">
-              <Button variant="outline" onPress={() => setStep(0)}>
-                <ArrowLeft size={16} color={colors.text} />
-                <Text>Kembali</Text>
-              </Button>
-              <Button
-                onPress={() => {
-                  if (selectedItems.length === 0) {
-                    toast("Pilih atau tambahkan minimal satu barang terlebih dahulu", "danger");
-                    return;
-                  }
-                  setStep(2);
-                }}
-              >
-                <Text>Lanjut: Ringkasan</Text>
-                <ArrowRight size={16} color={colors.background} />
-              </Button>
-            </View>
+            <Footer
+              onBack={() => setStep(0)}
+              next={
+                <Button
+                  onPress={() => {
+                    if (selectedItems.length === 0) return toast("Tambahkan minimal satu barang", "danger");
+                    setStep(2);
+                  }}
+                >
+                  <Text>Lanjut</Text>
+                  <ArrowRight size={16} color={colors.background} />
+                </Button>
+              }
+            />
           </View>
         </Panel>
       )}
 
+      {/* ───────── Langkah 3: Cek & kirim ───────── */}
       {step === 2 && (
-        <Panel title="Langkah 3: Ringkasan, Jurnal Akuntansi & Lampiran Bukti">
+        <Panel>
           <View className="gap-4">
-            <View className="bg-panel/40 border-border rounded-xl border p-4 gap-2.5">
-              <View className="flex-row justify-between">
-                <Text className="text-muted-foreground text-sm">Kategori Pengadaan:</Text>
-                <Text className="text-sm font-semibold">{activeMode.label}</Text>
-              </View>
-              <View className="flex-row justify-between">
-                <Text className="text-muted-foreground text-sm">Sumber Pembelian:</Text>
-                <Text className="text-sm font-semibold">
-                  {procurementSource === "RETAIL" ? "Beli Ritel / Toko" : "Supplier / PO"}
-                </Text>
-              </View>
-              <View className="flex-row justify-between">
-                <Text className="text-muted-foreground text-sm">Metode Pembayaran:</Text>
-                <Text className="text-sm font-semibold">
-                  {paymentMethod === "KAS" ? "Kas / Tunai (Kredit Kas)" : "Utang / Tempo (Kredit Hutang Usaha)"}
-                </Text>
-              </View>
-              {paymentMethod === "UTANG" && dueDate ? (
-                <View className="flex-row justify-between">
-                  <Text className="text-muted-foreground text-sm">Jatuh Tempo Utang:</Text>
-                  <Text className="text-sm font-semibold text-danger">{dueDate}</Text>
+            <View className="rounded-xl border border-border p-3 gap-2">
+              {[
+                ["Untuk", isProject ? `Proyek ${projectId}` : PURPOSE_LABEL[purpose]],
+                ["Dari", SOURCES[procurementSource].label],
+                ...(procurementSource === "SUPPLIER" && supplierName ? [["Supplier", supplierName]] : []),
+                ...(effectivePayment
+                  ? [["Pembayaran", effectivePayment === "KAS" ? "Dibayar Finance dulu" : `Tempo, jatuh tempo ${dueDate}`]]
+                  : []),
+              ].map(([k, v]) => (
+                <View key={k} className="flex-row justify-between gap-3">
+                  <Text className="text-xs text-muted-foreground">{k}</Text>
+                  <Text className="text-xs font-semibold text-foreground flex-1 text-right">{v}</Text>
                 </View>
-              ) : null}
-              {costType === "Project" ? (
-                <View className="flex-row justify-between">
-                  <Text className="text-muted-foreground text-sm">Project:</Text>
-                  <Text className="text-sm font-semibold">{projectId}</Text>
-                </View>
-              ) : null}
-              <View className="flex-row justify-between">
-                <Text className="text-muted-foreground text-sm">Pos Debit Akuntansi:</Text>
-                <Text className="text-sm font-semibold text-primary">{debitAccountLabel}</Text>
-              </View>
-              <View className="flex-row justify-between">
-                <Text className="text-muted-foreground text-sm">Pos Kredit Akuntansi:</Text>
-                <Text className="text-sm font-semibold text-warning">{creditAccountLabel}</Text>
-              </View>
-
-              <View className="border-t border-border/60 my-1 pt-2 gap-1.5">
-                <Text className="text-xs font-semibold text-muted-foreground uppercase">
-                  Rincian Barang ({selectedItems.length} item):
-                </Text>
+              ))}
+              <View className="border-t border-border/60 pt-2 gap-1">
                 {selectedItems.map((item, idx) => (
-                  <View key={`${item.nama}-${idx}`} className="flex-row justify-between text-sm py-0.5">
-                    <Text className="text-sm text-foreground flex-1 pr-2" numberOfLines={1}>
-                      {item.nama}{" "}
-                      <Text className="text-muted-foreground">
-                        ({item.qty} {item.satuan} · {item.isCustom ? "Non-Master" : "Master"})
-                      </Text>
+                  <View key={`${item.nama}-${idx}`} className="flex-row justify-between gap-2">
+                    <Text className="text-sm text-foreground flex-1" numberOfLines={1}>
+                      {item.nama} <Text className="text-xs text-muted-foreground">× {item.qty} {item.satuan}</Text>
                     </Text>
-                    <Text className="text-sm font-medium">{rupiah(item.subtotal)}</Text>
+                    {!isStockTakeMode ? <Text className="text-sm text-foreground">{rupiah(item.subtotal)}</Text> : null}
                   </View>
                 ))}
               </View>
-
-              <View className="border-t border-border/60 pt-2 flex-row justify-between items-center">
-                <Text className="text-sm font-bold text-foreground">Total Perkiraan Biaya:</Text>
-                <Text className="text-base font-bold text-primary">{rupiah(totalEstimatedCost)}</Text>
-              </View>
+              {!isStockTakeMode ? (
+                <View className="border-t border-border/60 pt-2 flex-row justify-between">
+                  <Text className="text-sm font-semibold text-foreground">Perkiraan total</Text>
+                  <Text className="text-sm font-bold text-primary">{rupiah(totalEstimatedCost)}</Text>
+                </View>
+              ) : null}
             </View>
 
+            <FormField label="Catatan (opsional)" hint="Contoh: untuk pemasangan CCTV lantai 2, dibutuhkan Senin">
+              <Textarea value={tujuan} onChangeText={setTujuan} placeholder="Jelaskan singkat kebutuhannya..." />
+            </FormField>
+
             <FileUploader
-              label="Lampirkan Bukti Permintaan / Nota Ritel (Foto, PDF, BOQ, atau Struk)"
+              label="Lampiran (opsional)"
               kind="semua"
               accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.webp"
               allowedExtensions={["jpg", "jpeg", "png", "webp", "pdf"]}
               category="request-barang"
-              hint="Format gambar (JPG, PNG) atau dokumen (PDF, BOQ)"
-              handleRef={(h) => { fileHandle.current = h; }}
+              hint="Foto / PDF: chat WA, BOQ, atau penawaran toko"
+              handleRef={(h) => {
+                fileHandle.current = h;
+              }}
             />
 
-            <View className="mt-4 flex-row justify-between">
-              <Button variant="outline" onPress={() => setStep(1)}>
-                <ArrowLeft size={16} color={colors.text} />
-                <Text>Kembali</Text>
-              </Button>
-              <Button onPress={submit} disabled={busy}>
-                <Check size={16} color={colors.background} />
-                <Text>{busy ? "Mengajukan..." : "Ajukan Request Barang"}</Text>
-              </Button>
+            <View className="rounded-xl border border-border bg-muted/30 p-3 gap-2">
+              <Text className="text-xs font-semibold text-foreground">Setelah dikirim</Text>
+              <FlowTracker flow={previewFlow} compact />
             </View>
+
+            <Footer
+              onBack={() => setStep(1)}
+              next={
+                <Button onPress={submit} loading={busy}>
+                  <Check size={16} color={colors.background} />
+                  <Text>{busy ? "Mengirim..." : "Kirim Permintaan"}</Text>
+                </Button>
+              }
+            />
           </View>
         </Panel>
       )}

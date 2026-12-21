@@ -9,6 +9,10 @@ import {
 import { PrismaService } from "../prisma/prisma.service.js";
 import { AuditService } from "../audit/audit.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
+import { SubscriptionsService } from "../subscriptions/subscriptions.service.js";
+import { ContractsService } from "../contracts/contracts.service.js";
+import { MaintenanceService } from "../maintenance/maintenance.service.js";
+import { WhatsappScheduleService } from "../whatsapp/whatsapp-schedule.service.js";
 import type { RequestUser } from "../common/decorators/current-user.decorator.js";
 import { CalendarEventDto, CalendarQuery, CalendarStatusDto } from "./dto.js";
 
@@ -35,6 +39,13 @@ export type CalendarItem = {
   recurrence?: string;
   hasConflict?: boolean;
   conflictWith?: string | null;
+  location?: string | null;
+  companyName?: string | null;
+  contactPerson?: string | null;
+  notifyWhatsapp?: boolean;
+  whatsappTargetType?: string | null;
+  whatsappGroupJid?: string | null;
+  whatsappPhone?: string | null;
 };
 
 const pad = (n: number, w: number) => String(n).padStart(w, "0");
@@ -42,6 +53,7 @@ const GLOBAL_ROLES = ["SUPER_ADMIN", "BOS", "ADMIN"];
 const FINANCE_ROLES = ["FINANCE"];
 const PROCUREMENT_ROLES = ["FINANCE", "PROCUREMENT"];
 const SALES_ROLES = ["SALES", "PM"];
+const SUBSCRIPTION_ROLES = ["FINANCE", "PROCUREMENT", "PM", "SE", "TEKNISI"];
 
 function normStatus(raw: unknown): string {
   const s = String(raw ?? "").toLowerCase();
@@ -80,6 +92,10 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    private readonly subscriptions: SubscriptionsService,
+    private readonly contracts: ContractsService,
+    private readonly maintenance: MaintenanceService,
+    private readonly waSchedule: WhatsappScheduleService,
   ) {}
 
   private get db(): any {
@@ -127,6 +143,7 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
     if (this.followUpColsReady) return;
     await this.db.$executeRawUnsafe("ALTER TABLE `FollowUp` ADD COLUMN `pocReportId` INT NULL").catch(() => {});
     await this.db.$executeRawUnsafe("ALTER TABLE `FollowUp` ADD COLUMN `visitReportId` INT NULL").catch(() => {});
+    await this.db.$executeRawUnsafe("ALTER TABLE `FollowUp` ADD COLUMN `maintenanceReportId` INT NULL").catch(() => {});
     this.followUpColsReady = true;
   }
 
@@ -136,7 +153,8 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
     const isGlobal = this.isGlobal(user);
     const canSeeFinanceTax = this.isFinanceOrTaxAuthorized(user);
     const all = isGlobal && q.scope === "all";
-    const includeTeam = all || q.scope === "team";
+    // Non-pimpinan yang meminta "all" diperlakukan sebagai "team" (bukan malah kosong).
+    const includeTeam = all || q.scope === "team" || q.scope === "all";
     const me = Number(user.id);
     const inMyProject = {
       OR: [{ picId: me }, { members: { some: { userId: me } } }],
@@ -170,6 +188,8 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
       manual,
       visits,
       visitActions,
+      maintenances,
+      maintenanceActions,
       pocs,
       pocChecklists,
       surveys,
@@ -267,6 +287,59 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
           visitReport: { select: { id: true, number: true, title: true, owner: { select: { id: true, name: true, role: true } } } },
         },
       }),
+      this.db.maintenanceReport.findMany({
+        where: {
+          AND: [
+            ...(all
+              ? []
+              : [
+                  {
+                    OR: [
+                      { ownerId: me },
+                      { createdById: me },
+                      ...(includeTeam
+                        ? [
+                            { members: { some: { userId: me } } },
+                            { project: inMyProject },
+                          ]
+                        : []),
+                    ],
+                  },
+                ]),
+            { startDate: { lte: to } },
+            {
+              OR: [{ endDate: { gte: from } }, { endDate: null, startDate: { gte: from } }],
+            },
+          ],
+        },
+        include: { owner: { select: { id: true, name: true, role: true } } },
+      }),
+      this.db.maintenanceActionItem.findMany({
+        where: {
+          AND: [
+            ...(all
+              ? []
+              : [
+                  {
+                    OR: [
+                      { assigneeId: me },
+                      ...(includeTeam
+                        ? [
+                            { maintenanceReport: { ownerId: me } },
+                            { maintenanceReport: { members: { some: { userId: me } } } },
+                            { maintenanceReport: { project: inMyProject } },
+                          ]
+                        : []),
+                    ],
+                  },
+                ]),
+            { dueDate: { gte: from, lte: to } },
+          ],
+        },
+        include: {
+          maintenanceReport: { select: { id: true, number: true, title: true, owner: { select: { id: true, name: true, role: true } } } },
+        },
+      }),
       this.db.pocReport.findMany({
         where: {
           AND: [
@@ -323,13 +396,17 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
       this.db.survey.findMany({
         where: {
           AND: [
-            ...(all
+            // Jadwal survey milik: pengaju, tim survey yang ditugaskan, pemilik prospek, dan penyetujunya.
+            // PM (koordinator lapangan) melihat seluruh survey di mode "Tim".
+            ...(all || (includeTeam && role === "PM")
               ? []
               : [
                   {
                     OR: [
                       { requestedById: me },
-                      ...(includeTeam ? [{ members: { some: { userId: me } } }] : []),
+                      { members: { some: { userId: me } } },
+                      { lead: { owner_id: me } },
+                      { approvedById: me },
                     ],
                   },
                 ]),
@@ -339,6 +416,7 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
         include: {
           lead: { select: { name: true } },
           requester: { select: { id: true, name: true, role: true } },
+          members: { select: { user: { select: { id: true, name: true, role: true } } } },
         },
       }),
       this.db.project.findMany({
@@ -424,6 +502,7 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
           quotation: { select: { id: true, number: true } },
           pocReport: { select: { id: true, number: true, title: true, owner: { select: { id: true, name: true, role: true } } } },
           visitReport: { select: { id: true, number: true, title: true, owner: { select: { id: true, name: true, role: true } } } },
+          maintenanceReport: { select: { id: true, number: true, title: true, owner: { select: { id: true, name: true, role: true } } } },
         },
       }),
       this.db.quotation.findMany({
@@ -475,6 +554,13 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
         routePath: this.resolveManualRoute(e),
         editable: canEdit,
         recurrence: e.recurrence,
+        location: e.location ?? null,
+        companyName: e.companyName ?? null,
+        contactPerson: e.contactPerson ?? null,
+        notifyWhatsapp: !!e.notifyWhatsapp,
+        whatsappTargetType: e.whatsappTargetType ?? "GROUP",
+        whatsappGroupJid: e.whatsappGroupJid ?? null,
+        whatsappPhone: e.whatsappPhone ?? null,
       };
       const push = (s: Date) => {
         const occKey = wibDateKey(s);
@@ -540,6 +626,37 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
+    // 2b. Maintenance Reports & Maintenance Action Items
+    for (const m of maintenances) {
+      const status = normStatus(m.status);
+      items.push({
+        key: `maintenance-${m.id}`, sourceModule: "maintenance-reports", sourceId: m.id,
+        title: m.title, subtitle: [m.number, m.clientName, m.location].filter(Boolean).join(" · "),
+        category: "MAINTENANCE", start: iso(m.startDate)!, end: iso(m.endDate),
+        occurrenceDate: wibDateKey(m.startDate), isAllDay: true,
+        status, priority: "MEDIUM", picId: m.owner?.id ?? null, picName: m.owner?.name ?? null,
+        picRole: m.owner?.role ?? null,
+        routePath: `/maintenance-reports/${m.id}`, isOverdue: overdueOf(m.endDate ?? m.startDate, status, true),
+        editable: false,
+      });
+    }
+    for (const ma of maintenanceActions) {
+      if (!ma.dueDate) continue;
+      const status = normStatus(ma.status);
+      const owner = ma.maintenanceReport?.owner;
+      items.push({
+        key: `maintenance-action-${ma.id}`, sourceModule: "maintenance-reports", sourceId: ma.maintenanceReportId,
+        title: `Tindak lanjut maintenance: ${ma.task}`,
+        subtitle: ma.maintenanceReport ? `${ma.maintenanceReport.number} · ${ma.maintenanceReport.title}` : ma.notes ?? null,
+        category: "MAINTENANCE", start: iso(ma.dueDate)!, end: null,
+        occurrenceDate: wibDateKey(ma.dueDate), isAllDay: true,
+        status, priority: "MEDIUM", picId: ma.assigneeId ?? owner?.id ?? null,
+        picName: owner?.name ?? null, picRole: owner?.role ?? null,
+        routePath: `/maintenance-reports/${ma.maintenanceReportId}`, isOverdue: overdueOf(ma.dueDate, status, true),
+        editable: false,
+      });
+    }
+
     // 3. POC Reports & POC Preparation Checklists
     for (const p of pocs) {
       const status = normStatus(p.status);
@@ -574,13 +691,17 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
     // 4. Surveys
     for (const s of surveys) {
       const status = normStatus(s.status);
+      const team = (s.members ?? []).map((m: any) => m.user).filter(Boolean);
+      // PIC = tim lapangan yang ditugaskan (anggota pertama); bila belum ada, pengaju survey.
+      const pic = team[0] ?? s.requester;
       items.push({
         key: `survey-${s.id}`, sourceModule: "surveys", sourceId: s.id,
-        title: `Survey: ${s.lead?.name ?? s.location}`, subtitle: s.location,
+        title: `Survey: ${s.lead?.name ?? s.location}`,
+        subtitle: [s.location, team.length ? `Tim: ${team.map((m: any) => m.name).join(", ")}` : null].filter(Boolean).join(" · "),
         category: "SURVEY", start: iso(s.scheduleAt)!, end: null,
         occurrenceDate: wibDateKey(s.scheduleAt), isAllDay: false,
-        status, priority: "MEDIUM", picId: s.requester?.id ?? null, picName: s.requester?.name ?? null,
-        picRole: s.requester?.role ?? null,
+        status, priority: "MEDIUM", picId: pic?.id ?? null, picName: pic?.name ?? null,
+        picRole: pic?.role ?? null,
         routePath: `/surveys/${s.id}`, isOverdue: overdueOf(s.scheduleAt, status, false),
         editable: false,
       });
@@ -602,35 +723,42 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
       });
     }
     for (const f of followUps) {
-      const owner = f.creator ?? f.pocReport?.owner ?? f.visitReport?.owner ?? f.lead?.owner;
+      const owner = f.creator ?? f.pocReport?.owner ?? f.visitReport?.owner ?? (f as any).maintenanceReport?.owner ?? f.lead?.owner;
       const isPoc = !!f.pocReportId;
       const isVisit = !!f.visitReportId;
-      const isQuote = !isPoc && !isVisit && !!f.quotationId;
+      const isMaintenance = !!f.maintenanceReportId;
+      const isQuote = !isPoc && !isVisit && !isMaintenance && !!f.quotationId;
       const sourceModule = isPoc
         ? "poc-reports"
         : isVisit
           ? "visit-reports"
-          : isQuote
-            ? "quotations"
-            : "leads";
-      const sourceId = f.pocReportId ?? f.visitReportId ?? f.quotationId ?? f.leadId ?? f.id;
-      const category = isPoc ? "POC" : isVisit ? "KUNJUNGAN" : "SALES";
+          : isMaintenance
+            ? "maintenance-reports"
+            : isQuote
+              ? "quotations"
+              : "leads";
+      const sourceId = f.pocReportId ?? f.visitReportId ?? f.maintenanceReportId ?? f.quotationId ?? f.leadId ?? f.id;
+      const category = isPoc ? "POC" : isVisit ? "KUNJUNGAN" : isMaintenance ? "MAINTENANCE" : "SALES";
       const route = isPoc
         ? `/poc-reports/${f.pocReportId}`
         : isVisit
           ? `/visit-reports/${f.visitReportId}`
-          : isQuote
-            ? `/quotations/${f.quotationId}`
-            : f.leadId
-              ? `/leads/${f.leadId}`
-              : null;
+          : isMaintenance
+            ? `/maintenance-reports/${f.maintenanceReportId}`
+            : isQuote
+              ? `/quotations/${f.quotationId}`
+              : f.leadId
+                ? `/leads/${f.leadId}`
+                : null;
       const refLabel = isPoc
         ? `POC ${f.pocReport?.number ?? ""} - ${f.pocReport?.title ?? ""}`
         : isVisit
           ? `Kunjungan ${f.visitReport?.number ?? ""} - ${f.visitReport?.title ?? ""}`
-          : isQuote
-            ? `Penawaran ${f.quotation?.number ?? ""}`
-            : f.lead?.name ?? "Prospek";
+          : isMaintenance
+            ? `Maintenance ${(f as any).maintenanceReport?.number ?? ""} - ${(f as any).maintenanceReport?.title ?? ""}`
+            : isQuote
+              ? `Penawaran ${f.quotation?.number ?? ""}`
+              : f.lead?.name ?? "Prospek";
 
       const isScheduledForNext =
         f.status === "TERJADWAL" &&
@@ -750,7 +878,7 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
     if (all || FINANCE_ROLES.includes(role) || PROCUREMENT_ROLES.includes(role)) {
       const [invoicesOut, invoicesIn, prsDebt] = await Promise.all([
         this.db.invoiceOut.findMany({
-          where: { dueDate: { gte: from, lte: to }, status: { notIn: ["PAID", "BATAL", "DRAFT"] } },
+          where: { dueDate: { gte: from, lte: to }, isProforma: false, status: { notIn: ["PAID", "BATAL", "DRAFT"] } },
           include: { customer: { select: { name: true } } },
         }),
         this.db.invoiceIn.findMany({
@@ -859,6 +987,96 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
           editable: false,
         });
       }
+    }
+
+    // 10. Subscription: jadwal perpanjangan & reminder renewal
+    if (all || SUBSCRIPTION_ROLES.includes(role)) {
+      const renewals = await this.subscriptions.calendarRenewals(from, to);
+      for (const sub of renewals) {
+        const due = sub.nextRenewalDate as Date;
+        if (!due) continue;
+        const days = Math.round((new Date(due).getTime() - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
+        items.push({
+          key: `subscription-${sub.id}`,
+          eventNumber: sub.subscriptionCode,
+          sourceModule: "subscriptions",
+          sourceId: sub.id,
+          title: `${days < 0 ? "Lewat perpanjangan" : "Perpanjangan"} ${sub.serviceName}`,
+          subtitle: [sub.provider?.name ?? sub.providerName, sub.category?.name, sub.subscriptionCode]
+            .filter(Boolean)
+            .join(" · "),
+          category: "SUBSCRIPTION",
+          start: iso(due)!,
+          end: null,
+          occurrenceDate: wibDateKey(new Date(due)),
+          isAllDay: true,
+          status: sub.status === "CANCELLATION_PENDING" ? "PENDING" : days < 0 ? "PENDING" : "NOT_STARTED",
+          priority: days <= 3 ? "URGENT" : days <= 7 ? "HIGH" : days <= 14 ? "MEDIUM" : "LOW",
+          picId: sub.picUserId ?? null,
+          picName: sub.picName ?? null,
+          picRole: sub.picUserId ? "PIC" : null,
+          routePath: `/subscriptions/${sub.id}`,
+          isOverdue: days < 0 && !["CANCELLED", "EXPIRED"].includes(String(sub.status)),
+          editable: false,
+        });
+      }
+    }
+
+    // 11. Contract Management: jadwal berakhir kontrak & reminder perpanjangan
+    if (all || SUBSCRIPTION_ROLES.includes(role) || SALES_ROLES.includes(role) || role === "HR") {
+      const expContracts = await this.contracts.calendarExpirations(from, to);
+      for (const ctr of expContracts) {
+        const expDate = ctr.expirationDate as Date;
+        if (!expDate) continue;
+        const days = Math.round((new Date(expDate).getTime() - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
+        items.push({
+          key: `contract-exp-${ctr.id}`,
+          eventNumber: ctr.contractNumber,
+          sourceModule: "contracts",
+          sourceId: ctr.id,
+          title: `${days < 0 ? "Kontrak Expired" : "Jatuh Tempo Kontrak"}: ${ctr.title}`,
+          subtitle: [ctr.counterpartyName, ctr.type?.name, ctr.contractNumber].filter(Boolean).join(" · "),
+          category: "CONTRACT",
+          start: iso(expDate)!,
+          end: null,
+          occurrenceDate: wibDateKey(new Date(expDate)),
+          isAllDay: true,
+          status: ctr.status === "RENEWAL_PENDING" ? "PENDING" : days < 0 ? "PENDING" : "NOT_STARTED",
+          priority: days <= 7 ? "URGENT" : days <= 14 ? "HIGH" : days <= 30 ? "MEDIUM" : "LOW",
+          picId: ctr.contractOwnerId ?? null,
+          picName: ctr.ownerName ?? null,
+          picRole: ctr.contractOwnerId ? "PIC" : null,
+          routePath: `/contracts/${ctr.id}`,
+          isOverdue: days < 0 && !["TERMINATED", "RENEWED"].includes(String(ctr.status)),
+          editable: false,
+        });
+      }
+    }
+
+    // 12. Maintenance Management: Jadwal servis berkala aset (EAM)
+    const maintSchedules = await this.maintenance.calendarSchedules(from, to);
+    for (const sch of maintSchedules) {
+      items.push({
+        key: sch.id,
+        eventNumber: sch.id,
+        sourceModule: "maintenance-reports",
+        sourceId: sch.scheduleId,
+        title: sch.title,
+        subtitle: sch.assignedTo ? `Teknisi: ${sch.assignedTo}` : "Belum ditugaskan",
+        category: "MAINTENANCE",
+        start: sch.date,
+        end: sch.date,
+        occurrenceDate: sch.date,
+        isAllDay: true,
+        status: sch.status === "COMPLETED" ? "COMPLETED" : sch.status === "OVERDUE" ? "PENDING" : "IN_PROGRESS",
+        priority: sch.priority || "MEDIUM",
+        picId: null,
+        picName: sch.assignedTo,
+        picRole: "Teknisi",
+        routePath: `/maintenance-reports`,
+        isOverdue: sch.status === "OVERDUE",
+        editable: false,
+      });
     }
 
     // Deteksi bentrok jadwal (Schedule Conflict Detection — PRD 3.8 & Phase 3)
@@ -974,6 +1192,16 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
         text: `Agenda "${e.title}" dijadwalkan pada ${new Date(targetStart.getTime() + 7 * 3600_000).toISOString().slice(0, 16).replace("T", " ")} WIB`,
         href: "/calendar",
       });
+      if (e.notifyWhatsapp) {
+        void this.waSchedule.sendEventReminder(e.id, targetStart).then((sent) => {
+          if (sent) {
+            return this.db.calendarEvent
+              .update({ where: { id: e.id }, data: { waRemindedAt: targetStart } })
+              .catch(() => undefined);
+          }
+          return undefined;
+        });
+      }
     }
 
     // 2. Peringatan aktivitas Overdue (PRD 3.7)
@@ -1008,6 +1236,111 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
         href: "/calendar",
       });
     }
+
+    // 3. Notifikasi Jatuh Tempo Harian Finance (Jam 10:00 WIB)
+    // Mengecek piutang invoice client, tagihan invoice supplier, dan utang PR yang jatuh tempo hari ini
+    await this.fireDailyFinanceDueNotifications(now);
+  }
+
+  private async fireDailyFinanceDueNotifications(now: Date) {
+    // Hitung waktu WIB (UTC+7)
+    const wibMs = now.getTime() + 7 * 3600_000;
+    const wibDate = new Date(wibMs);
+    const hourWib = wibDate.getUTCHours();
+
+    // Hanya berjalan di jam 10:00 WIB ke atas (10:00 - 23:59)
+    if (hourWib < 10) return;
+
+    const todayWibStr = wibDate.toISOString().slice(0, 10); // YYYY-MM-DD
+    const settingKey = `notif_finance_due_daily_${todayWibStr}`;
+
+    // Cek apakah notifikasi hari ini sudah pernah dikirim
+    const alreadySent = await this.db.systemSetting.findUnique({
+      where: { key: settingKey },
+    });
+    if (alreadySent) return;
+
+    // Kunci eksekusi hari ini agar tidak duplikat antar interval
+    await this.db.systemSetting.upsert({
+      where: { key: settingKey },
+      create: { key: settingKey, value: now.toISOString(), description: `Sent at ${now.toISOString()}` },
+      update: {},
+    });
+
+    // Rentang hari ini dalam UTC berdasarkan tanggal WIB
+    const startOfDayWibInUtc = new Date(Date.UTC(wibDate.getUTCFullYear(), wibDate.getUTCMonth(), wibDate.getUTCDate()) - 7 * 3600_000);
+    const endOfDayWibInUtc = new Date(startOfDayWibInUtc.getTime() + 24 * 3600_000 - 1);
+
+    try {
+      const [dueInvoicesOut, dueInvoicesIn, duePrsDebt] = await Promise.all([
+        this.db.invoiceOut.findMany({
+          where: {
+            dueDate: { gte: startOfDayWibInUtc, lte: endOfDayWibInUtc },
+            isProforma: false,
+            status: { notIn: ["PAID", "BATAL", "DRAFT"] },
+          },
+          include: { customer: { select: { name: true } } },
+        }),
+        this.db.invoiceIn.findMany({
+          where: {
+            dueDate: { gte: startOfDayWibInUtc, lte: endOfDayWibInUtc },
+            status: { notIn: ["PAID", "BATAL"] },
+          },
+          include: { supplier: { select: { name: true } }, supplierPo: { select: { id: true, number: true } } },
+        }),
+        this.db.purchaseRequest.findMany({
+          where: {
+            dueDate: { gte: startOfDayWibInUtc, lte: endOfDayWibInUtc },
+            paymentMethod: "UTANG",
+            paymentStatus: { not: "DIBAYAR" },
+            status: { notIn: ["DITOLAK"] },
+          },
+          include: { supplier: { select: { name: true } } },
+        }),
+      ]);
+
+      // Kirim notifikasi untuk Invoice Out (Piutang)
+      for (const inv of dueInvoicesOut) {
+        const custName = inv.customer?.name ? ` (${inv.customer.name})` : "";
+        const sisa = Math.max(0, Number(inv.total) - Number(inv.paidAmount));
+        await this.notifications.notify({
+          roles: ["FINANCE" as any, "BOS" as any],
+          kind: "APPROVAL" as any,
+          title: "Jatuh Tempo Hari Ini: Piutang Invoice",
+          text: `Invoice ${inv.number}${custName} jatuh tempo hari ini! Sisa tagihan Rp ${sisa.toLocaleString("id-ID")}.`,
+          href: `/invoices/${inv.id}`,
+        }).catch(() => undefined);
+      }
+
+      // Kirim notifikasi untuk Invoice In (Hutang Supplier)
+      for (const bill of dueInvoicesIn) {
+        const suppName = bill.supplier?.name ? ` (${bill.supplier.name})` : "";
+        const poNum = bill.supplierPo?.number ? ` PO ${bill.supplierPo.number}` : "";
+        const sisa = Math.max(0, Number(bill.total || 0) - Number(bill.paidAmount || 0));
+        await this.notifications.notify({
+          roles: ["FINANCE" as any, "BOS" as any],
+          kind: "APPROVAL" as any,
+          title: "Jatuh Tempo Hari Ini: Tagihan Supplier",
+          text: `Tagihan supplier ${bill.number || poNum || `#${bill.id}`}${suppName} jatuh tempo hari ini! Sisa pembayaran Rp ${sisa.toLocaleString("id-ID")}.`,
+          href: bill.supplierPoId ? `/supplier-pos/${bill.supplierPoId}` : "/accounting",
+        }).catch(() => undefined);
+      }
+
+      // Kirim notifikasi untuk Utang PR
+      for (const pr of duePrsDebt) {
+        const suppName = pr.supplier?.name ? ` (${pr.supplier.name})` : "";
+        await this.notifications.notify({
+          roles: ["FINANCE" as any, "BOS" as any],
+          kind: "APPROVAL" as any,
+          title: "Jatuh Tempo Hari Ini: Utang Request Barang",
+          text: `Utang pembelian request ${pr.number}${suppName} jatuh tempo hari ini.`,
+          href: `/requests/${pr.id}`,
+        }).catch(() => undefined);
+      }
+    } catch (err) {
+      // rollback key jika terjadi error agar bisa mencoba kembali
+      await this.db.systemSetting.delete({ where: { key: settingKey } }).catch(() => undefined);
+    }
   }
 
   // ───────────────────────────── CRUD agenda manual ─────────────────────────────
@@ -1016,9 +1349,12 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
     const ev = await this.db.calendarEvent.findUnique({
       where: { id },
       include: {
-        creator: { select: { id: true, name: true } },
-        assignee: { select: { id: true, name: true } },
+        creator: { select: { id: true, name: true, role: true } },
+        assignee: { select: { id: true, name: true, role: true } },
         attendees: { include: { user: { select: { id: true, name: true, role: true } } } },
+        customer: { select: { id: true, name: true, company: true, pic: true, address: true } },
+        lead: { select: { id: true, name: true, contactName: true } },
+        supplier: { select: { id: true, name: true } },
       },
     });
     if (!ev) throw new NotFoundException("Agenda tidak ditemukan");
@@ -1098,6 +1434,13 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
         leadId: dto.leadId ?? null,
         invoiceId: dto.invoiceId ?? null,
         supplierId: dto.supplierId ?? null,
+        location: dto.location?.trim() || null,
+        companyName: dto.companyName?.trim() || null,
+        contactPerson: dto.contactPerson?.trim() || null,
+        notifyWhatsapp: !!dto.notifyWhatsapp,
+        whatsappTargetType: dto.whatsappTargetType ?? "GROUP",
+        whatsappGroupJid: dto.whatsappGroupJid?.trim() || null,
+        whatsappPhone: dto.whatsappPhone?.trim() || null,
         attendees: dto.attendeeIds?.length
           ? { create: [...new Set(dto.attendeeIds)].map((userId) => ({ userId })) }
           : undefined,
@@ -1122,6 +1465,7 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
         text: `${user.name} menjadwalkan agenda "${ev.title}" (${ev.number})`, href: "/calendar",
       }).catch(() => undefined);
     }
+    void this.waSchedule.notifyCalendarEventChange("CREATED", ev.id, user.name);
     return this.get(ev.id, user);
   }
 
@@ -1176,13 +1520,18 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
       "title", "description", "category", "status", "priority", "isAllDay",
       "recurrence", "reminderMinutes", "assigneeId", "completionNote",
       "customerId", "projectId", "leadId", "invoiceId", "supplierId",
+      "location", "companyName", "contactPerson", "notifyWhatsapp",
+      "whatsappTargetType", "whatsappGroupJid", "whatsappPhone",
     ] as const) {
       if ((dto as any)[k] !== undefined) data[k] = (dto as any)[k];
     }
     if (dto.startDate) data.startDate = new Date(dto.startDate);
     if (dto.endDate !== undefined) data.endDate = dto.endDate ? new Date(dto.endDate) : null;
     if (dto.recurrenceUntil !== undefined) data.recurrenceUntil = dto.recurrenceUntil ? new Date(dto.recurrenceUntil) : null;
-    if (data.startDate || data.reminderMinutes !== undefined) data.lastRemindedAt = null;
+    if (data.startDate || data.reminderMinutes !== undefined) {
+      data.lastRemindedAt = null;
+      data.waRemindedAt = null;
+    }
     const s = data.startDate ?? ev.startDate;
     const e = data.endDate === undefined ? ev.endDate : data.endDate;
     if (e && e < s) throw new BadRequestException("Tanggal selesai tidak boleh sebelum tanggal mulai");
@@ -1196,6 +1545,7 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
       actor: user, action: "UPDATE_AGENDA", entityType: "calendarEvent", entityId: id,
       detail: `Memperbarui agenda ${ev.number}`,
     });
+    void this.waSchedule.notifyCalendarEventChange("UPDATED", id, user.name);
     return this.get(id, user);
   }
 
@@ -1249,6 +1599,9 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
       actor: user, action: "UPDATE_STATUS_AGENDA", entityType: "calendarEvent", entityId: id,
       detail: `Mengubah status agenda ${ev.number} menjadi ${dto.status}${note ? ` (${note})` : ""}`,
     });
+    if (dto.status === "CANCELLED") {
+      void this.waSchedule.notifyCalendarEventChange("CANCELLED", id, user.name);
+    }
     return this.get(id, user);
   }
 
@@ -1261,6 +1614,7 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
         actor: user, action: "HAPUS_KEJADIAN_BERULANG", entityType: "calendarEvent", entityId: id,
         detail: `Membatalkan/menghapus kejadian tanggal ${occurrenceDate} dari seri ${ev.number}`,
       });
+      void this.waSchedule.notifyCalendarEventChange("CANCELLED", id, user.name, ev);
       return { ok: true, excludedDate: occurrenceDate };
     }
     await this.db.calendarEvent.delete({ where: { id } });
@@ -1268,6 +1622,7 @@ export class CalendarService implements OnModuleInit, OnModuleDestroy {
       actor: user, action: "HAPUS_AGENDA", entityType: "calendarEvent", entityId: id,
       detail: `Menghapus agenda ${ev.number}: ${ev.title}`,
     });
+    void this.waSchedule.notifyCalendarEventChange("CANCELLED", id, user.name, ev);
     return { ok: true };
   }
 }

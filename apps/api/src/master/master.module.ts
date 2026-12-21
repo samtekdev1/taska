@@ -11,9 +11,11 @@ import { LookupsService } from "./lookups.service.js";
 import {
   CoaAccountsController,
   CostCentersController,
+  DealTypesController,
   ExpenseCategoriesController,
   LeadSourcesController,
   LostReasonsController,
+  ManualJournalsController,
   VisitActivityTypesController,
 } from "./lookups.controller.js";
 
@@ -27,10 +29,12 @@ import {
     WarehousesController,
     LeadSourcesController,
     LostReasonsController,
+    DealTypesController,
     ExpenseCategoriesController,
     CostCentersController,
     VisitActivityTypesController,
     CoaAccountsController,
+    ManualJournalsController,
   ],
   exports: [ProductsService, SuppliersService, CustomersService, LookupsService],
 })

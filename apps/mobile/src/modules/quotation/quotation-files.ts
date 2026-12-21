@@ -1,5 +1,7 @@
-import { Linking } from "react-native";
-import { apiBase, queryString } from "@/services/api";
+import { Platform } from "react-native";
+import { openFilePreview } from "@/components/akuntra/file-preview-modal";
+import { openExternalUrl } from "@/lib/native-download";
+import { apiBase, appendAccessToken, queryString } from "@/services/api";
 
 export function downloadQuotationTemplate(info?: {
   quotationId?: string | number;
@@ -9,7 +11,7 @@ export function downloadQuotationTemplate(info?: {
   nomor?: string;
   signer?: string;
 }) {
-  const url = info?.quotationId
+  const rawUrl = info?.quotationId
     ? `${apiBase()}/quotations/${info.quotationId}/excel?t=${Date.now()}`
     : `${apiBase()}/quotations/template-excel${queryString({
         leadId: info?.leadId,
@@ -18,11 +20,15 @@ export function downloadQuotationTemplate(info?: {
         nomor: info?.nomor,
         signer: info?.signer,
       })}`;
-
-  if (typeof window !== "undefined") {
-    window.open(url, "_blank");
+  const url = appendAccessToken(rawUrl);
+  if (Platform.OS === "web") {
+    openExternalUrl(url);
   } else {
-    Linking.openURL(url).catch(() => {});
+    openFilePreview({
+      url,
+      fileName: `penawaran-${info?.nomor || info?.quotationId || "template"}.xlsx`,
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
   }
 }
 
@@ -34,7 +40,7 @@ export function downloadQuotationPdf(info?: {
   nomor?: string;
   signer?: string;
 }) {
-  const url = info?.quotationId
+  const rawUrl = info?.quotationId
     ? `${apiBase()}/quotations/${info.quotationId}/pdf?t=${Date.now()}`
     : `${apiBase()}/quotations/template-pdf${queryString({
         leadId: info?.leadId,
@@ -43,10 +49,10 @@ export function downloadQuotationPdf(info?: {
         nomor: info?.nomor,
         signer: info?.signer,
       })}`;
-
-  if (typeof window !== "undefined") {
-    window.open(url, "_blank");
-  } else {
-    Linking.openURL(url).catch(() => {});
-  }
+  const url = appendAccessToken(rawUrl);
+  openFilePreview({
+    url,
+    fileName: `penawaran-${info?.nomor || info?.quotationId || "template"}.pdf`,
+    mimeType: "application/pdf",
+  });
 }

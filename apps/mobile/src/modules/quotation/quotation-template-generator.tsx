@@ -6,18 +6,19 @@ import { Text } from "@/components/ui/text";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Panel } from "@/components/taska/basics";
-import { StatusBadge } from "@/components/taska/status-badge";
-import { SearchableSelect } from "@/components/taska/dialogs";
-import { SerialItemPickerModal } from "@/components/taska/serial-item-picker";
+import { Panel } from "@/components/akuntra/basics";
+import { StatusBadge } from "@/components/akuntra/status-badge";
+import { SearchableSelect } from "@/components/akuntra/dialogs";
+import { SerialItemPickerModal } from "@/components/akuntra/serial-item-picker";
 import { colors } from "@/tokens";
-import { rupiah, formatThousands } from "@/lib/format";
+import { rupiah, formatDecimalId, parseDecimalId } from "@/lib/format";
 import { type Row } from "@/constants/modules";
 import { type QuotationItem } from "@/modules/quotation/types";
 import { downloadQuotationTemplate, downloadQuotationPdf } from "@/modules/quotation/quotation-files";
 import { QuotationPreviewModal } from "@/modules/quotation/quotation-preview-modal";
-import { FileUploader } from "@/components/taska/file-uploader";
-import { apiBase } from "@/services/api";
+import { DocumentGeneratorModal } from "@/modules/shared/document-generator-modal";
+import { FileUploader } from "@/components/akuntra/file-uploader";
+import { apiBase, authFileUrl } from "@/services/api";
 import { useApp } from "@/store/app-store";
 import {
   type PphMode,
@@ -58,14 +59,32 @@ export function QuotationTemplateGenerator({
     asVersion?: boolean,
   ) => Promise<void> | void;
 }) {
+  const { data, toast, companyProfile, isPackageEnabled } = useApp();
+  const hasSupplyChain = isPackageEnabled("supply_chain");
+  const defaultKopFromProfile = React.useMemo(() => {
+    return [
+      companyProfile.name,
+      companyProfile.tagline,
+      companyProfile.address,
+      companyProfile.phone ? `Telp: ${companyProfile.phone}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }, [companyProfile]);
+  const defaultLogoFromProfile = React.useMemo(() => {
+    return companyProfile.logoFileId ? authFileUrl(companyProfile.logoFileId) : "";
+  }, [companyProfile.logoFileId]);
+
   const [previewOpen, setPreviewOpen] = React.useState(false);
+  const [docGenOpen, setDocGenOpen] = React.useState(false);
   const [editItemsOpen, setEditItemsOpen] = React.useState(false);
   const [pickerOpen, setPickerOpen] = React.useState(false);
 
   const [items, setItems] = React.useState<QuotationItem[]>(row.items && row.items.length ? row.items : []);
-  const [kopText, setKopText] = React.useState<string>(row.kopText || "");
-  const [kopLogoUrl, setKopLogoUrl] = React.useState<string>((row as any).kopLogoUrl || "");
-  const [city, setCity] = React.useState<string>(row.city || "Bekasi");
+  const [priceDrafts, setPriceDrafts] = React.useState<Record<string, string>>({});
+  const [kopText, setKopText] = React.useState<string>(row.kopText || defaultKopFromProfile);
+  const [kopLogoUrl, setKopLogoUrl] = React.useState<string>((row as any).kopLogoUrl || defaultLogoFromProfile);
+  const [city, setCity] = React.useState<string>(row.city || companyProfile.city || "Bekasi");
   const [customerAddress, setCustomerAddress] = React.useState<string>(row.customerAddress || "");
   const [subject, setSubject] = React.useState<string>(
     row.subject || `Penawaran Pengadaan Barang & Jasa Instalasi (${row.lead || "-"})`,
@@ -73,8 +92,8 @@ export function QuotationTemplateGenerator({
   const [intro, setIntro] = React.useState<string>(
     row.intro || "Sesuai permintaan Bapak / Ibu sebelumnya, berikut penawaran dari kami terkait pengadaan Barang & Jasa Instalasi :",
   );
-  const [signerName, setSignerName] = React.useState<string>(row.signerName || row.pemilik || "");
-  const [signerTitle, setSignerTitle] = React.useState<string>(row.signerTitle || "Sales Engineer");
+  const [signerName, setSignerName] = React.useState<string>(row.signerName || row.pemilik || companyProfile.signatoryName || "");
+  const [signerTitle, setSignerTitle] = React.useState<string>(row.signerTitle || companyProfile.signatoryTitle || "Sales Engineer");
   const [notesText, setNotesText] = React.useState<string>(
     Array.isArray(row.notesList) && row.notesList.length > 0
       ? row.notesList.join("\n")
@@ -85,7 +104,6 @@ export function QuotationTemplateGenerator({
         ].join("\n"),
   );
 
-  const { data, toast } = useApp();
   const products = (data.products ?? []) as any[];
 
   // New item inputs
@@ -104,7 +122,7 @@ export function QuotationTemplateGenerator({
       setNewItemName(found.nama || clean);
       setNewItemSatuan(found.satuan || "Unit");
       const rawPrice = found.hargaBeli ?? found.purchasePrice ?? found.price ?? found.harga ?? 0;
-      setNewItemHarga(rawPrice > 0 ? formatThousands(rawPrice) : "");
+      setNewItemHarga(Number(rawPrice) > 0 ? formatDecimalId(Number(rawPrice)) : "");
       if (found.type === "JASA") {
         setNewItemPphMode("pph23");
       }
@@ -142,7 +160,7 @@ export function QuotationTemplateGenerator({
       }
     }
     const q = Number(newItemQty) || 1;
-    const h = Number(newItemHarga.replace(/\D/g, "")) || 0;
+    const h = parseDecimalId(newItemHarga);
     const pphMode = newItemPphMode;
     const updated: QuotationItem[] = [
       ...items,
@@ -196,6 +214,45 @@ export function QuotationTemplateGenerator({
   }
   return (
     <>
+      <DocumentGeneratorModal
+        open={docGenOpen}
+        onOpenChange={setDocGenOpen}
+        persistDraftKey={`akuntra.doc-draft.penawaran.${row.id}`}
+        initialPayload={{
+          docType: "penawaran",
+          docNumber: row.nomor || `QT/${row.id}`,
+          dateText: row.tanggal || undefined,
+          city: city || companyProfile?.city || "Bekasi",
+          subject: subject || `Penawaran Harga ${row.lead || ""}`.trim(),
+          intro: intro || undefined,
+          partyLeft: {
+            company: row.customer || "",
+            address: customerAddress || "",
+          },
+          items: items.map((it) => ({
+            sku: it.sku || "",
+            description: it.item || "",
+            serialNumber: Array.isArray(it.serialNumbers) ? it.serialNumbers.join(", ") : "",
+            qty: Number(it.qty) || 1,
+            unit: it.satuan || "Unit",
+            unitPrice: Number(it.harga) || 0,
+            discount: Number(it.diskon) || 0,
+          })),
+          discount: Math.max(0, Number(discNum) || 0),
+          ppnRate: row.ppnMode === "none" ? 0 : 11,
+          ppnIncluded: row.ppnMode === "include",
+          pphAmount: Number(activePph) || 0,
+          notes: notesText.split("\n").map((s) => s.trim()).filter(Boolean),
+          signatures: [
+            {
+              heading: "Hormat kami",
+              name: signerName || row.pemilik || "",
+              title: signerTitle || "",
+              company: companyProfile?.name || "CV. GHINA MULTI PRIMA",
+            },
+          ],
+        }}
+      />
       <Panel
         title="Rincian Item & Generator Template Penawaran (.xlsx / .pdf)"
         subtitle="Sales dapat mengubah seluruh isi template penawaran (kop surat, tujuan, kota, notes, item, dan penandatangan). File Excel & PDF akan otomatis tersinkronisasi."
@@ -209,6 +266,10 @@ export function QuotationTemplateGenerator({
               </Text>
             </View>
             <View className="flex-row flex-wrap gap-2">
+              <Button size="sm" onPress={() => setDocGenOpen(true)}>
+                <FileDown size={14} color="#fff" />
+                <Text className="text-xs text-white font-semibold">Generate Dokumen</Text>
+              </Button>
               <Button variant="outline" size="sm" onPress={() => setEditItemsOpen(true)}>
                 <Edit3 size={14} color={colors.text} />
                 <Text className="text-xs">Edit Template & Item</Text>
@@ -332,7 +393,7 @@ export function QuotationTemplateGenerator({
                   kind="foto"
                   category="kop-logo"
                   onUploaded={(fId) => {
-                    setKopLogoUrl(`${apiBase()}/files/${fId}`);
+                    setKopLogoUrl(authFileUrl(fId));
                   }}
                   autoFlush
                 />
@@ -352,11 +413,11 @@ export function QuotationTemplateGenerator({
                   <Input value={city} onChangeText={setCity} placeholder="Bekasi" />
                 </View>
                 <View className="flex-1">
-                  <Text className="text-xs font-semibold">Tujuan / Alamat Customer</Text>
+                  <Text className="text-xs font-semibold">Tujuan / Alamat Pelanggan</Text>
                   <Input
                     value={customerAddress}
                     onChangeText={setCustomerAddress}
-                    placeholder="Di Tempat (atau alamat customer)"
+                    placeholder="Di Tempat (atau alamat pelanggan)"
                   />
                 </View>
               </View>
@@ -387,14 +448,16 @@ export function QuotationTemplateGenerator({
             <View className="bg-panel/70 border-border/70 rounded-xl border p-3.5 gap-3">
               <View className="flex-row items-center justify-between flex-wrap gap-2">
                 <Text className="text-xs font-bold text-primary uppercase tracking-wide">3. Rincian Item / Jasa</Text>
-                <Button size="sm" onPress={() => setPickerOpen(true)}>
-                  <Package size={14} color={colors.background} />
-                  <Text className="text-xs">+ Pilih dari Stok & SN / Jasa</Text>
-                </Button>
+                {hasSupplyChain ? (
+                  <Button size="sm" onPress={() => setPickerOpen(true)}>
+                    <Package size={14} color={colors.background} />
+                    <Text className="text-xs">+ Pilih dari Stok & SN / Jasa</Text>
+                  </Button>
+                ) : null}
               </View>
               <View className="bg-card border-border/80 rounded-xl border p-3 gap-2">
                 <Text className="text-xs font-semibold">Tambah Cepat Teks / Jasa (Non-Barang)</Text>
-                {products.length > 0 && (
+                {hasSupplyChain && products.length > 0 && (
                   <View className="mb-1">
                     <SearchableSelect
                       value={newItemName ? (products.find((p) => p.nama === newItemName) ? `${newItemName} (${products.find((p) => p.nama === newItemName)?.sku})` : newItemName) : ""}
@@ -421,7 +484,7 @@ export function QuotationTemplateGenerator({
                   <View className="flex-1 min-w-[140px]">
                     <Input
                       value={newItemHarga}
-                      onChangeText={(v) => setNewItemHarga(formatThousands(v))}
+                      onChangeText={(v) => setNewItemHarga(formatDecimalId(v))}
                       keyboardType="numeric"
                       placeholder="Harga Satuan (Rp)"
                     />
@@ -490,9 +553,13 @@ export function QuotationTemplateGenerator({
                     </View>
                     <View className="w-28">
                       <Input
-                        value={it.harga ? formatThousands(it.harga) : ""}
-                        onChangeText={(v) => updateItemField(it.id, { harga: Number(v.replace(/\D/g, "")) || 0 })}
-                        keyboardType="numeric"
+                        value={priceDrafts[it.id] !== undefined ? priceDrafts[it.id] : (it.harga ? formatDecimalId(it.harga) : "")}
+                        onChangeText={(v) => {
+                          const formatted = formatDecimalId(v);
+                          setPriceDrafts((prev) => ({ ...prev, [it.id]: formatted }));
+                          updateItemField(it.id, { harga: parseDecimalId(formatted) });
+                        }}
+                        keyboardType="decimal-pad"
                         placeholder="Harga"
                       />
                     </View>

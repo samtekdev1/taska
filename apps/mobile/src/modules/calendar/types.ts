@@ -26,6 +26,13 @@ export type CalItem = {
   completionNote?: string | null;
   hasConflict?: boolean;
   conflictWith?: string | null;
+  location?: string | null;
+  companyName?: string | null;
+  contactPerson?: string | null;
+  notifyWhatsapp?: boolean;
+  whatsappTargetType?: "GROUP" | "PERSONAL" | "BOTH" | string | null;
+  whatsappGroupJid?: string | null;
+  whatsappPhone?: string | null;
 };
 
 export const CATEGORY_META: Record<string, { label: string; color: string }> = {
@@ -34,9 +41,12 @@ export const CATEGORY_META: Record<string, { label: string; color: string }> = {
   KUNJUNGAN: { label: "Kunjungan", color: "#2DD4BF" },
   POC: { label: "POC & Demo", color: "#A78BFA" },
   SURVEY: { label: "Survey", color: colors.warning },
-  PROJECT: { label: "Project", color: colors.primary },
+  MAINTENANCE: { label: "Maintenance", color: "#01A481" },
+  PROJECT: { label: "Proyek", color: colors.primary },
   TASK: { label: "Tugas", color: colors.success },
   FINANCE: { label: "Keuangan", color: colors.danger },
+  SUBSCRIPTION: { label: "Langganan", color: "#023768" },
+  CONTRACT: { label: "Kontrak", color: "#C084FC" },
   TAX: { label: "Pajak", color: "#F472B6" },
   PROCUREMENT: { label: "Procurement", color: "#60A5FA" },
   OPERATIONAL: { label: "Operasional", color: "#94A3B8" },
@@ -45,7 +55,7 @@ export const CATEGORY_META: Record<string, { label: string; color: string }> = {
 
 export const CATEGORY_KEYS = Object.keys(CATEGORY_META);
 export const MANUAL_CATEGORY_KEYS = [
-  "MEETING", "SALES", "KUNJUNGAN", "POC", "SURVEY", "PROJECT", "TASK",
+  "MEETING", "SALES", "KUNJUNGAN", "POC", "SURVEY", "MAINTENANCE", "PROJECT", "TASK",
   "FINANCE", "TAX", "PROCUREMENT", "OPERATIONAL", "OTHER",
 ];
 
@@ -85,7 +95,7 @@ export const REMINDER_OPTIONS: { label: string; value: number | null }[] = [
 export const TEAM_FILTER_OPTIONS: { label: string; code: string }[] = [
   { label: "Semua Tim", code: "" },
   { label: "Sales", code: "SALES" },
-  { label: "Project Manager", code: "PM" },
+  { label: "Manajer Proyek", code: "PM" },
   { label: "Teknisi", code: "TEKNISI" },
   { label: "Software Engineer", code: "SE" },
   { label: "Procurement", code: "PROCUREMENT" },

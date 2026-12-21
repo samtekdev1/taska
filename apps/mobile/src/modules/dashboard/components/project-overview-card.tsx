@@ -3,8 +3,8 @@ import { View, Pressable } from "react-native";
 import { useRouter } from "expo-router";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
-import { Panel, SegmentedProgress } from "@/components/taska/basics";
-import { StatusBadge } from "@/components/taska/status-badge";
+import { Panel, SegmentedProgress } from "@/components/akuntra/basics";
+import { StatusBadge } from "@/components/akuntra/status-badge";
 import { FolderKanban, Calendar, Users } from "lucide-react-native";
 import { colors } from "@/tokens";
 import { tanggal } from "@/lib/format";
@@ -19,13 +19,13 @@ export function ProjectOverviewCard({
   disableNavigation?: boolean;
 }) {
   const router = useRouter();
-  const activeOnly = projects.filter(
-    (p) => p.status !== "Selesai" && p.status !== "SELESAI",
+  const activeOnly = (projects ?? []).filter(
+    (p) => p && p.status !== "Selesai" && p.status !== "SELESAI",
   );
   return (
     <Panel
-      title="Project Overview"
-      subtitle="Track progress along all active projects"
+      title="Ringkasan Proyek"
+      subtitle="Pantau progres semua proyek aktif"
       icon={FolderKanban}
       right={
         !disableNavigation && onViewAll ? (
@@ -34,7 +34,7 @@ export function ProjectOverviewCard({
           </Button>
         ) : undefined
       }
-      className="flex-1"
+      className="w-full"
     >
       <View className="gap-3">
         {activeOnly.length === 0 ? (
@@ -45,7 +45,7 @@ export function ProjectOverviewCard({
           activeOnly.slice(0, 4).map((p) => {
             const content = (
               <>
-                <View className="flex-1 min-w-[180px]">
+                <View className="w-full md:flex-1 min-w-0">
                   <Text className="text-sm font-bold text-foreground" numberOfLines={1}>{p.nama}</Text>
                   <View className="flex-row items-center gap-3 mt-1.5 text-xs text-muted-foreground">
                     <View className="flex-row items-center gap-1">

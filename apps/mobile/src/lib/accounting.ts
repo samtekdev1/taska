@@ -1,41 +1,76 @@
+import { getStorageItemWithMigration, setStorageItem } from "@/lib/storage";
+
 /**
- * Accounting & Financial Statement Engine (SAK / PSAK Double-Entry Bookkeeping)
- * Automatically derives:
- * 1. Chart of Accounts (Bagan Akun / COA)
- * 2. General Journal (Jurnal Umum Double-Entry)
- * 3. Income Statement / Profit & Loss (Laporan Laba Rugi Standar & Per Proyek)
- * 4. Balance Sheet (Laporan Posisi Keuangan / Neraca)
- * 5. Cash Flow Statement (Laporan Arus Kas - Metode Langsung)
+ * Accounting Core Types & Client Master Data
+ * (Sesuai Standar Akuntansi Keuangan SAK / PSAK Double-Entry)
+ * Seluruh kalkulasi laporan keuangan & buku besar diproses resmi oleh backend di /accounting/*.
  */
 
 export interface CoaAccount {
   code: string;
   name: string;
-  category: "Aset Lancar" | "Kewajiban Jangka Pendek" | "Ekuitas" | "Pendapatan" | "Beban Pokok (HPP)" | "Beban Operasional" | "Pendapatan Diluar Usaha" | "Beban Diluar Usaha";
+  category:
+    | "Aset Lancar"
+    | "Aset Tidak Lancar"
+    | "Kewajiban Jangka Pendek"
+    | "Ekuitas"
+    | "Pendapatan"
+    | "Beban Pokok (HPP)"
+    | "Beban Operasional"
+    | "Pendapatan Diluar Usaha"
+    | "Beban Diluar Usaha";
   normalBalance: "DEBIT" | "KREDIT";
   type?: string;
   parentCode?: string;
+  isPostable?: boolean;
+  isCash?: boolean;
+  isSystem?: boolean;
 }
 
 export const CHART_OF_ACCOUNTS: Record<string, CoaAccount> = {
   // 1000 KAS & BANK
-  "1000": { code: "1000", name: "Kas & Bank (Header)", category: "Aset Lancar", normalBalance: "DEBIT" },
-  "1000.01": { code: "1000.01", name: "Kas Kecil", category: "Aset Lancar", normalBalance: "DEBIT", type: "cash/bank", parentCode: "1000" },
-  "1000.02": { code: "1000.02", name: "Bank Mandiri PT GMP", category: "Aset Lancar", normalBalance: "DEBIT", type: "cash/bank", parentCode: "1000" },
+  "1000": { code: "1000", name: "Kas & Bank (Header)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: false },
+  "1000.01": { code: "1000.01", name: "Kas Kecil", category: "Aset Lancar", normalBalance: "DEBIT", type: "cash/bank", parentCode: "1000", isCash: true },
+  "1000.02": { code: "1000.02", name: "Bank Mandiri PT GMP", category: "Aset Lancar", normalBalance: "DEBIT", type: "cash/bank", parentCode: "1000", isCash: true },
 
   // 1100 PIUTANG
-  "1100": { code: "1100", name: "Piutang (Header)", category: "Aset Lancar", normalBalance: "DEBIT" },
+  "1100": { code: "1100", name: "Piutang (Header)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: false },
   "1100.02": { code: "1100.02", name: "Uang Muka Pembelian", category: "Aset Lancar", normalBalance: "DEBIT", type: "account receivable", parentCode: "1100" },
   "110302": { code: "110302", name: "Account Receivable (Piutang Usaha)", category: "Aset Lancar", normalBalance: "DEBIT", type: "account receivable", parentCode: "1100" },
+  "110303": { code: "110303", name: "Piutang Retensi Proyek", category: "Aset Lancar", normalBalance: "DEBIT", type: "account receivable", parentCode: "1100" },
+  "1105.01": { code: "1105.01", name: "Uang Muka PPh 23 (Dipotong Customer)", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset", parentCode: "1100" },
+  "1105.02": { code: "1105.02", name: "Uang Muka PPh 25 (Angsuran Bulanan)", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset", parentCode: "1100" },
+  "1106": { code: "1106", name: "Piutang Kelebihan Bayar Pajak", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset", parentCode: "1100" },
+  "1107": { code: "1107", name: "Uang Muka Karyawan (Petty Cash)", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset", parentCode: "1100" },
+  "1108": { code: "1108", name: "Piutang Karyawan", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset", parentCode: "1100" },
   "1105": { code: "1105", name: "Uang Muka PPh / Pajak Dibayar Dimuka", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset", parentCode: "1100" },
 
-  // 1200 ASSET
+  // 1200 ASSET & PERSEDIAAN
   "1200": { code: "1200", name: "Persediaan barang dagang", category: "Aset Lancar", normalBalance: "DEBIT", type: "inventory" },
   "1300": { code: "1300", name: "Perlengkapan", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset" },
+  "1400": { code: "1400", name: "Biaya Dibayar di Muka (Header)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: false },
+  "1401": { code: "1401", name: "Biaya Dibayar di Muka (Prepaid Expense)", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset", parentCode: "1400" },
   "1600": { code: "1600", name: "Ppn masukan", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset" },
 
-  // 2000 HUTANG
-  "2000": { code: "2000", name: "Hutang (Header)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT" },
+  // 1500 ASET TETAP
+  "1500": { code: "1500", name: "Aset Tetap (Header)", category: "Aset Tidak Lancar", normalBalance: "DEBIT", isPostable: false },
+  "1501": { code: "1501", name: "Tanah", category: "Aset Tidak Lancar", normalBalance: "DEBIT", type: "fixed asset", parentCode: "1500" },
+  "1502": { code: "1502", name: "Bangunan & Gedung", category: "Aset Tidak Lancar", normalBalance: "DEBIT", type: "fixed asset", parentCode: "1500" },
+  "1503": { code: "1503", name: "Kendaraan Operasional", category: "Aset Tidak Lancar", normalBalance: "DEBIT", type: "fixed asset", parentCode: "1500" },
+  "1504": { code: "1504", name: "Peralatan Komputer & IT", category: "Aset Tidak Lancar", normalBalance: "DEBIT", type: "fixed asset", parentCode: "1500" },
+  "1505": { code: "1505", name: "Peralatan & Inventaris Kantor", category: "Aset Tidak Lancar", normalBalance: "DEBIT", type: "fixed asset", parentCode: "1500" },
+  "1506": { code: "1506", name: "Mesin & Peralatan Teknis", category: "Aset Tidak Lancar", normalBalance: "DEBIT", type: "fixed asset", parentCode: "1500" },
+  "1510": { code: "1510", name: "Aset Tidak Berwujud", category: "Aset Tidak Lancar", normalBalance: "DEBIT", type: "fixed asset", parentCode: "1500" },
+  "1590": { code: "1590", name: "Akumulasi Penyusutan (Header)", category: "Aset Tidak Lancar", normalBalance: "KREDIT", isPostable: false },
+  "1591": { code: "1591", name: "Akumulasi Penyusutan Kendaraan", category: "Aset Tidak Lancar", normalBalance: "KREDIT", type: "fixed asset", parentCode: "1590" },
+  "1592": { code: "1592", name: "Akumulasi Penyusutan Komputer & IT", category: "Aset Tidak Lancar", normalBalance: "KREDIT", type: "fixed asset", parentCode: "1590" },
+  "1593": { code: "1593", name: "Akumulasi Penyusutan Bangunan", category: "Aset Tidak Lancar", normalBalance: "KREDIT", type: "fixed asset", parentCode: "1590" },
+  "1594": { code: "1594", name: "Akumulasi Amortisasi Aset Tak Berwujud", category: "Aset Tidak Lancar", normalBalance: "KREDIT", type: "fixed asset", parentCode: "1590" },
+  "1595": { code: "1595", name: "Akumulasi Penyusutan Peralatan Kantor", category: "Aset Tidak Lancar", normalBalance: "KREDIT", type: "fixed asset", parentCode: "1590" },
+  "1596": { code: "1596", name: "Akumulasi Penyusutan Mesin & Teknis", category: "Aset Tidak Lancar", normalBalance: "KREDIT", type: "fixed asset", parentCode: "1590" },
+
+  // 2000 HUTANG & KEWAJIBAN
+  "2000": { code: "2000", name: "Hutang (Header)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: false },
   "2100": { code: "2100", name: "Ppn Keluaran", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "other current liability", parentCode: "2000" },
   "210102": { code: "210102", name: "Account Payable (Hutang Usaha)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "account payable", parentCode: "2000" },
   "210202": { code: "210202", name: "Advance Sales (Uang Muka Penjualan)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "account payable", parentCode: "2000" },
@@ -44,74 +79,64 @@ export const CHART_OF_ACCOUNTS: Record<string, CoaAccount> = {
   "2105": { code: "2105", name: "Hutang PPh Pasal 21 (Karyawan)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "other current liability", parentCode: "2000" },
   "2106": { code: "2106", name: "Hutang PPh Pasal 23 (Jasa / Vendor)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "other current liability", parentCode: "2000" },
   "2107": { code: "2107", name: "Hutang BPJS Karyawan", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "other current liability", parentCode: "2000" },
+  "2108": { code: "2108", name: "Goods Received Not Invoiced (GRNI)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "other current liability", parentCode: "2000" },
+  "2109": { code: "2109", name: "Hutang Pajak Penghasilan (PPh 29)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "other current liability", parentCode: "2000" },
 
-  // 3000 Modal
-  "3000": { code: "3000", name: "Modal (Header)", category: "Ekuitas", normalBalance: "KREDIT" },
+  // 3000 MODAL & EKUITAS
+  "3000": { code: "3000", name: "Modal (Header)", category: "Ekuitas", normalBalance: "KREDIT", isPostable: false },
   "310001": { code: "310001", name: "OPENING BALANCE EQUITY", category: "Ekuitas", normalBalance: "KREDIT", type: "equity", parentCode: "3000" },
+  "3101": { code: "3101", name: "Modal Disetor", category: "Ekuitas", normalBalance: "KREDIT", type: "equity", parentCode: "3000" },
+  "3102": { code: "3102", name: "Laba Ditahan", category: "Ekuitas", normalBalance: "KREDIT", parentCode: "3000" },
   "3200.02": { code: "3200.02", name: "Dividend", category: "Ekuitas", normalBalance: "KREDIT", type: "equity", parentCode: "3000" },
-  "3102": { code: "3102", name: "Laba Ditahan / Laba Bersih Tahun Berjalan", category: "Ekuitas", normalBalance: "KREDIT", parentCode: "3000" },
 
-  // 4000 Pendapatan
-  "4000": { code: "4000", name: "Pendapatan (Header)", category: "Pendapatan", normalBalance: "KREDIT" },
-  "4000.01": { code: "4000.01", name: "Penjualan", category: "Pendapatan", normalBalance: "KREDIT", type: "revenue", parentCode: "4000" },
-  "4000.02": { code: "4000.02", name: "Pendapatan jasa", category: "Pendapatan", normalBalance: "KREDIT", type: "revenue", parentCode: "4000" },
-  "4000.03": { code: "4000.03", name: "Pendapatan software dan lisensi", category: "Pendapatan", normalBalance: "KREDIT", type: "revenue", parentCode: "4000" },
-  "4000.04": { code: "4000.04", name: "Retur penjualan", category: "Pendapatan", normalBalance: "DEBIT", type: "revenue", parentCode: "4000" },
-  "4000.05": { code: "4000.05", name: "Potongan penjualan", category: "Pendapatan", normalBalance: "DEBIT", type: "revenue", parentCode: "4000" },
+  // 4000 PENDAPATAN
+  "4000": { code: "4000", name: "Pendapatan (Header)", category: "Pendapatan", normalBalance: "KREDIT", isPostable: false },
+  "4000.01": { code: "4000.01", name: "Penjualan Barang Dagang", category: "Pendapatan", normalBalance: "KREDIT", type: "revenue", parentCode: "4000" },
+  "4000.02": { code: "4000.02", name: "Pendapatan Jasa & Instalasi", category: "Pendapatan", normalBalance: "KREDIT", type: "revenue", parentCode: "4000" },
+  "4000.03": { code: "4000.03", name: "Pendapatan Software & Lisensi", category: "Pendapatan", normalBalance: "KREDIT", type: "revenue", parentCode: "4000" },
+  "4000.04": { code: "4000.04", name: "Retur Penjualan", category: "Pendapatan", normalBalance: "DEBIT", type: "revenue", parentCode: "4000" },
+  "4000.05": { code: "4000.05", name: "Potongan Penjualan", category: "Pendapatan", normalBalance: "DEBIT", type: "revenue", parentCode: "4000" },
 
   // 5000 HPP
-  "5000": { code: "5000", name: "Beban Pokok Penjualan (HPP - Header)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT" },
-  "5101": { code: "5101", name: "HPP Project (Pengadaan Barang & Material Proyek)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", parentCode: "5000" },
-  "5102": { code: "5102", name: "HPP Retail (Harga Pokok Penjualan Barang Stok)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", parentCode: "5000" },
+  "5000": { code: "5000", name: "Beban Pokok Penjualan (HPP - Header)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", isPostable: false },
+  "5101": { code: "5101", name: "HPP Project", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", parentCode: "5000" },
+  "5102": { code: "5102", name: "HPP Retail", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", parentCode: "5000" },
+  "5103": { code: "5103", name: "HPP Biaya Langsung Project", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", parentCode: "5000" },
+  "5104": { code: "5104", name: "Selisih Inventaris (Stock Opname Loss)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", parentCode: "5000" },
+  "5105": { code: "5105", name: "Kerusakan Barang (Inventory Damage)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", parentCode: "5000" },
+  "5106": { code: "5106", name: "Selisih Harga Pembelian (PPV)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", parentCode: "5000" },
 
-  // 6000 EXPENSE
-  "6000": { code: "6000", name: "EXPENSE (Header)", category: "Beban Operasional", normalBalance: "DEBIT" },
+  // 6000 BEBAN OPERASIONAL
+  "6000": { code: "6000", name: "EXPENSE (Header)", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: false },
   "6100": { code: "6100", name: "Biaya pemasaran", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6000" },
-  "6101": { code: "6101", name: "Biaya iklan", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6100" },
-  "6102": { code: "6102", name: "Biaya komisi", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6100" },
-  "6103": { code: "6103", name: "Biaya entertain", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6100" },
+  "6120": { code: "6120", name: "Beban Cloud Hosting & VPS", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6000" },
+  "6121": { code: "6121", name: "Beban Domain & DNS", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6000" },
+  "6122": { code: "6122", name: "Beban Lisensi & Software SaaS", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6000" },
+  "6123": { code: "6123", name: "Beban Email & Kolaborasi Bisnis", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6000" },
+  "6124": { code: "6124", name: "Beban Internet & Konektivitas", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6000" },
+  "6125": { code: "6125", name: "Beban Sertifikat SSL & Keamanan", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6000" },
+  "6126": { code: "6126", name: "Beban Cloud Storage & Backup", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6000" },
+  "6127": { code: "6127", name: "Beban API & Platform Usage", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6000" },
+  "6200": { code: "6200", name: "Biaya Umum & Administrasi", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6000", isPostable: false },
+  "6201": { code: "6201", name: "Gaji & Tunjangan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6200", isPostable: false },
+  "6201.01": { code: "6201.01", name: "Biaya Gaji Karyawan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6201" },
+  "6201.05": { code: "6201.05", name: "Beban BPJS Ketenagakerjaan & Kesehatan (Perusahaan)", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6201" },
+  "6202": { code: "6202", name: "Beban Operasional Lainnya", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6200" },
 
-  "6200": { code: "6200", name: "Biaya Umum & Administrasi", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6000" },
-  "6201": { code: "6201", name: "Gaji & Tunjangan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6200" },
-  "6201.01": { code: "6201.01", name: "Biaya gaji", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6201" },
-  "6201.02": { code: "6201.02", name: "Biaya transport karyawan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6201" },
-  "6201.03": { code: "6201.03", name: "Biaya catering & Makan karyawan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6201" },
-  "6201.04": { code: "6201.04", name: "Biaya THR", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6201" },
+  // 7000 LAIN-LAIN & PAJAK
+  "7100": { code: "7100", name: "Pendapatan Lain-lain", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT" },
+  "7200": { code: "7200", name: "Beban Lain-lain", category: "Beban Diluar Usaha", normalBalance: "DEBIT" },
+  "7201": { code: "7201", name: "Beban Pajak Penghasilan Badan", category: "Beban Diluar Usaha", normalBalance: "DEBIT" },
+  "7202": { code: "7202", name: "Selisih Pembulatan", category: "Beban Diluar Usaha", normalBalance: "DEBIT" },
 
-  "6202": { code: "6202", name: "Beban Utility", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6200" },
-  "6202.01": { code: "6202.01", name: "Biaya Listrik", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-  "6202.02": { code: "6202.02", name: "Biaya PAM", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-  "6202.03": { code: "6202.03", name: "Biaya Telekomunikasi", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-  "6202.04": { code: "6202.04", name: "Biaya Pajak", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-  "6202.05": { code: "6202.05", name: "Biaya Retribusi & sumbangan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-  "6202.06": { code: "6202.06", name: "Biaya ATK", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-  "6202.07": { code: "6202.07", name: "Biaya Umum & Adm lainnya", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-  "6202.08": { code: "6202.08", name: "Beban Reimburse", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-
-  "6203": { code: "6203", name: "Repair & maintenance expense", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6200" },
-  "6203.01": { code: "6203.01", name: "pemeliharaan gedung", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6203" },
-  "6203.02": { code: "6203.02", name: "pemeliharaan kendaraan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6203" },
-
-  // 7100 Pendapatan diluar usaha
-  "7100": { code: "7100", name: "Pendapatan diluar usaha", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT" },
-  "7100.01": { code: "7100.01", name: "Pendapatan bunga deposito", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT", parentCode: "7100" },
-  "7100.02": { code: "7100.02", name: "penjualan inventory / perlengkapan", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT", parentCode: "7100" },
-  "7100.03": { code: "7100.03", name: "pendapatan lain-lain", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT", parentCode: "7100" },
-
-  // 7200 Biaya diluar usaha
-  "7200": { code: "7200", name: "Biaya diluar usaha", category: "Beban Diluar Usaha", normalBalance: "DEBIT" },
-  "7200.01": { code: "7200.01", name: "biaya adm bank", category: "Beban Diluar Usaha", normalBalance: "DEBIT", parentCode: "7200" },
-  "7200.02": { code: "7200.02", name: "beban lain-lain", category: "Beban Diluar Usaha", normalBalance: "DEBIT", parentCode: "7200" },
-
-  // Aliases for backward compatibility
-  "1101": { code: "1000.01", name: "Kas & Bank Operasional", category: "Aset Lancar", normalBalance: "DEBIT" },
-  "1102": { code: "110302", name: "Piutang Usaha (Accounts Receivable)", category: "Aset Lancar", normalBalance: "DEBIT" },
-  "1103": { code: "1200", name: "Persediaan Barang Gudang (Inventory)", category: "Aset Lancar", normalBalance: "DEBIT" },
-  "1104": { code: "1600", name: "PPN Masukan (Input VAT)", category: "Aset Lancar", normalBalance: "DEBIT" },
-  "2101": { code: "210102", name: "Hutang Usaha Supplier (Accounts Payable)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT" },
-  "2102": { code: "2100", name: "Hutang PPN Keluaran (Output VAT)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT" },
-  "3101": { code: "310001", name: "Modal Kerja & Cadangan Persediaan Awal", category: "Ekuitas", normalBalance: "KREDIT" },
-  "4101": { code: "4000.01", name: "Pendapatan Proyek & Penjualan", category: "Pendapatan", normalBalance: "KREDIT" },
+  // Standard 4-digit accounts & aliases for balance sheet & general journal
+  "1101": { code: "1101", name: "Kas & Bank Operasional", category: "Aset Lancar", normalBalance: "DEBIT", type: "cash/bank", parentCode: "1000", isCash: true },
+  "1102": { code: "1102", name: "Piutang Usaha (Accounts Receivable)", category: "Aset Lancar", normalBalance: "DEBIT", type: "account receivable", parentCode: "1100" },
+  "1103": { code: "1103", name: "Persediaan Barang Gudang (Inventory)", category: "Aset Lancar", normalBalance: "DEBIT", type: "inventory" },
+  "1104": { code: "1104", name: "PPN Masukan (Input VAT)", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset" },
+  "2101": { code: "2101", name: "Hutang Usaha Supplier (Accounts Payable)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "account payable", parentCode: "2000" },
+  "2102": { code: "2102", name: "Hutang PPN Keluaran (Output VAT)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "other current liability", parentCode: "2000" },
+  "4101": { code: "4101", name: "Pendapatan Proyek & Penjualan", category: "Pendapatan", normalBalance: "KREDIT", type: "revenue", parentCode: "4000" },
 };
 
 export interface JournalLine {
@@ -119,26 +144,26 @@ export interface JournalLine {
   journalNo: string;
   tanggal: string;
   refNo: string;
-  sumber:
-    | "Invoice Client"
-    | "Pembayaran Invoice"
-    | "HPP Penjualan Retail"
-    | "PO Supplier"
-    | "Pelunasan PO"
-    | "Request Barang / Ritel"
-    | "Pengeluaran (Expense)"
-    | "Pembayaran Pengeluaran"
-    | "Pembayaran Expense"
-    | "Reimburse"
-    | "Pembayaran Reimburse"
-    | "Payroll & Gaji"
-    | "Jurnal Manual";
+  sumber: string;
   keterangan: string;
   project: string;
   kodeAkun: string;
   namaAkun: string;
   debit: number;
   kredit: number;
+  manualJournalId?: string;
+  /** Metadata entry jurnal untuk modal detail dan tautan dokumen sumber. */
+  journalEntryId?: string;
+  lineNo?: number;
+  source?: string;
+  sourceType?: string;
+  sourceId?: string;
+  event?: string;
+  entryMemo?: string;
+  entryStatus?: string;
+  projectId?: string;
+  partyType?: string;
+  partyId?: string;
 }
 
 export interface ManualJournalLine {
@@ -160,14 +185,17 @@ export interface ManualJournal {
   lines: ManualJournalLine[];
 }
 
-export const STORAGE_MANUAL_JOURNALS_KEY = "taska.accounting.manual_journals";
-export const STORAGE_CUSTOM_COA_KEY = "taska.accounting.custom_coa";
-export const STORAGE_DELETED_COA_KEY = "taska.accounting.deleted_coa_codes";
+export const STORAGE_MANUAL_JOURNALS_KEY = "akuntra.accounting.manual_journals";
+export const STORAGE_CUSTOM_COA_KEY = "akuntra.accounting.custom_coa";
+export const STORAGE_DELETED_COA_KEY = "akuntra.accounting.deleted_coa_codes";
+
+const OLD_STORAGE_MANUAL_JOURNALS_KEY = "taska.accounting.manual_journals";
+const OLD_STORAGE_CUSTOM_COA_KEY = "taska.accounting.custom_coa";
+const OLD_STORAGE_DELETED_COA_KEY = "taska.accounting.deleted_coa_codes";
 
 export function loadManualJournals(): ManualJournal[] {
-  if (typeof window === "undefined" || !window.localStorage) return [];
   try {
-    const raw = window.localStorage.getItem(STORAGE_MANUAL_JOURNALS_KEY);
+    const raw = getStorageItemWithMigration(STORAGE_MANUAL_JOURNALS_KEY, OLD_STORAGE_MANUAL_JOURNALS_KEY);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -175,15 +203,12 @@ export function loadManualJournals(): ManualJournal[] {
 }
 
 export function saveManualJournals(journals: ManualJournal[]) {
-  if (typeof window !== "undefined" && window.localStorage) {
-    window.localStorage.setItem(STORAGE_MANUAL_JOURNALS_KEY, JSON.stringify(journals));
-  }
+  setStorageItem(STORAGE_MANUAL_JOURNALS_KEY, JSON.stringify(journals));
 }
 
 export function loadCustomCoa(): CoaAccount[] {
-  if (typeof window === "undefined" || !window.localStorage) return [];
   try {
-    const raw = window.localStorage.getItem(STORAGE_CUSTOM_COA_KEY);
+    const raw = getStorageItemWithMigration(STORAGE_CUSTOM_COA_KEY, OLD_STORAGE_CUSTOM_COA_KEY);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -191,15 +216,12 @@ export function loadCustomCoa(): CoaAccount[] {
 }
 
 export function saveCustomCoa(accounts: CoaAccount[]) {
-  if (typeof window !== "undefined" && window.localStorage) {
-    window.localStorage.setItem(STORAGE_CUSTOM_COA_KEY, JSON.stringify(accounts));
-  }
+  setStorageItem(STORAGE_CUSTOM_COA_KEY, JSON.stringify(accounts));
 }
 
 export function loadDeletedCoaCodes(): string[] {
-  if (typeof window === "undefined" || !window.localStorage) return [];
   try {
-    const raw = window.localStorage.getItem(STORAGE_DELETED_COA_KEY);
+    const raw = getStorageItemWithMigration(STORAGE_DELETED_COA_KEY, OLD_STORAGE_DELETED_COA_KEY);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -207,14 +229,53 @@ export function loadDeletedCoaCodes(): string[] {
 }
 
 export function saveDeletedCoaCodes(codes: string[]) {
-  if (typeof window !== "undefined" && window.localStorage) {
-    window.localStorage.setItem(STORAGE_DELETED_COA_KEY, JSON.stringify(codes));
+  setStorageItem(STORAGE_DELETED_COA_KEY, JSON.stringify(codes));
+}
+
+export function getKasBankAccounts(): { code: string; name: string; rawName: string }[] {
+  const custom = loadCustomCoa();
+  const deleted = new Set(loadDeletedCoaCodes());
+  const merged: Record<string, { code: string; name: string; rawName: string }> = {};
+
+  Object.values(CHART_OF_ACCOUNTS).forEach((acc) => {
+    if (
+      !deleted.has(acc.code) &&
+      acc.code !== "1101" &&
+      acc.isPostable !== false &&
+      acc.category === "Aset Lancar" &&
+      (acc.code === "1000.01" || acc.code === "1000.02" || acc.parentCode === "1000" || acc.type === "cash/bank" || acc.isCash)
+    ) {
+      merged[acc.code] = { code: acc.code, name: acc.name, rawName: acc.name };
+    }
+  });
+
+  custom.forEach((acc) => {
+    if (
+      !deleted.has(acc.code) &&
+      (acc.parentCode === "1000" || acc.code.startsWith("1000.") || acc.type === "cash/bank" || acc.isCash)
+    ) {
+      merged[acc.code] = { code: acc.code, name: acc.name, rawName: acc.name };
+    }
+  });
+
+  const list = Object.values(merged);
+  if (list.length === 0) {
+    return [
+      { code: "1000.02", name: "Bank Mandiri PT GMP [1000.02]", rawName: "Bank Mandiri PT GMP" },
+      { code: "1000.01", name: "Kas Kecil [1000.01]", rawName: "Kas Kecil" },
+    ];
   }
+  return list.map((a) => ({
+    code: a.code,
+    name: `${a.name} [${a.code}]`,
+    rawName: a.name,
+  }));
 }
 
 export interface ProjectPnlRow {
   project: string;
   customer: string;
+  pic?: string;
   revenueGross: number;
   revenueDpp: number;
   ppnKeluaran: number;
@@ -225,21 +286,28 @@ export interface ProjectPnlRow {
   grossProfit: number;
   netProfit: number;
   marginPct: number;
-  statusKesehatan: "Sehat" | "Waspada" | "Rugi";
+  statusKesehatan: "SEHAT" | "WASPADA" | "RUGI" | "Sehat" | "Waspada" | "Rugi";
 }
 
 export interface IncomeStatementSummary {
   revenueGross: number;
   revenueDpp: number;
   ppnKeluaran: number;
+  revenueAccounts?: { code: string; name: string; amount: number }[];
   cogsProject: number;
   cogsRetail: number;
+  cogsDirect?: number;
   cogsTotal: number;
+  cogsAccounts?: { code: string; name: string; amount: number }[];
   grossProfit: number;
   grossMarginPct: number;
-  opexByCategory: { kategori: string; nominal: number; count: number }[];
+  opexByCategory: { code?: string; kategori: string; nominal: number; count: number }[];
   opexTotal: number;
   operatingProfit: number;
+  otherRevenueTotal?: number;
+  otherRevenueAccounts?: { code: string; name: string; amount: number }[];
+  otherExpenseTotal?: number;
+  otherExpenseAccounts?: { code: string; name: string; amount: number }[];
   netProfit: number;
   netMarginPct: number;
   projectRows: ProjectPnlRow[];
@@ -251,32 +319,33 @@ export interface BalanceSheetSummary {
     piutangUsaha: number;
     persediaanBarang: number;
     uangMukaPph: number;
+    ppnMasukan?: number;
     totalAsetLancar: number;
+    items?: { code: string; name: string; category?: string; amount: number }[];
   };
   liabilities: {
     hutangSupplier: number;
     hutangReimbursement: number;
     hutangPpnKeluaran: number;
     totalKewajiban: number;
+    items?: { code: string; name: string; category?: string; amount: number }[];
   };
   equity: {
     modalKerjaAwal: number;
     labaBerjalan: number;
     totalEkuitas: number;
+    items?: { code: string; name: string; category?: string; amount: number }[];
   };
   totalPasiva: number;
   isBalanced: boolean;
+  discrepancy: number;
 }
 
 export interface CashFlowItem {
   id: string;
   tanggal: string;
   refNo: string;
-  kategori:
-    | "Arus Kas Masuk (Pelanggan)"
-    | "Arus Kas Keluar (Supplier PO)"
-    | "Arus Kas Keluar (Biaya Operasional)"
-    | "Arus Kas Keluar (Gaji Karyawan)";
+  kategori: string;
   pihak: string;
   project: string;
   keterangan: string;
@@ -320,978 +389,81 @@ export interface FinancialStatementsBundle {
   cashFlow: CashFlowSummary;
 }
 
-function toNum(v: any): number {
-  if (typeof v === "number") return Number.isFinite(v) ? Math.round(v) : 0;
-  if (!v) return 0;
-  const cleaned = String(v).replace(/[^\d.-]/g, "");
-  const n = Number(cleaned);
-  return Number.isFinite(n) ? Math.round(n) : 0;
-}
+/**
+ * Membangun struktur pohon hierarkis COA (Parent & Children / Sub-Akun),
+ * lengkap dengan rekursi depth (↳), urutan visual, dan agregasi total mutasi anak ke parent header.
+ */
+export function buildCoaTree(
+  accountsMap: Record<string, CoaAccount>,
+  trialBalanceRows?: {
+    code: string;
+    name?: string;
+    category?: string;
+    normalBalance?: "DEBIT" | "KREDIT";
+    totalDebit?: number;
+    totalCredit?: number;
+    balanceDebit?: number;
+    balanceCredit?: number;
+  }[],
+  deletedCodes: string[] = []
+): CoaTrialBalanceRow[] {
+  const deletedSet = new Set(deletedCodes);
+  const uniqueAccounts: Record<string, CoaAccount> = {};
 
-function normStr(v: any, fallback = "-"): string {
-  const s = String(v ?? "").trim();
-  return s || fallback;
-}
+  for (const [code, acc] of Object.entries(accountsMap)) {
+    if (!acc || deletedSet.has(code) || deletedSet.has(acc.code)) continue;
+    uniqueAccounts[acc.code] = { ...acc };
+  }
 
-function resolveExpenseCoaCode(kategori: string, alasan: string): string {
-  const text = `${kategori} ${alasan}`.toLowerCase();
-  if (text.includes("reimburse")) return "6202.08";
-  if (text.includes("gaji") || text.includes("payroll")) return "6201.01";
-  if (text.includes("transport") || text.includes("bensin") || text.includes("tol") || text.includes("parkir")) return "6201.02";
-  if (text.includes("makan") || text.includes("catering") || text.includes("konsumsi")) return "6201.03";
-  if (text.includes("thr") || text.includes("bonus")) return "6201.04";
-  if (text.includes("listrik") || text.includes("pln")) return "6202.01";
-  if (text.includes("pam") || text.includes("air")) return "6202.02";
-  if (text.includes("telepon") || text.includes("internet") || text.includes("wifi") || text.includes("pulsa")) return "6202.03";
-  if (text.includes("pajak") || text.includes("tax")) return "6202.04";
-  if (text.includes("retribusi") || text.includes("sumbangan")) return "6202.05";
-  if (text.includes("atk") || text.includes("kertas") || text.includes("alat tulis")) return "6202.06";
-  if (text.includes("iklan") || text.includes("ads") || text.includes("google") || text.includes("meta")) return "6101";
-  if (text.includes("komisi") || text.includes("fee")) return "6102";
-  if (text.includes("entertain") || text.includes("jamuan")) return "6103";
-  if (text.includes("gedung") || text.includes("kantor") || text.includes("renovasi")) return "6203.01";
-  if (text.includes("kendaraan") || text.includes("mobil") || text.includes("motor") || text.includes("servis")) return "6203.02";
-  return "6202.07";
-}
-
-export function formatJournalDateTime(rawDate?: any, rawCreatedAt?: any): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-
-  const candidate = rawCreatedAt || rawDate;
-  if (candidate) {
-    const d = new Date(candidate);
-    if (!isNaN(d.getTime())) {
-      const isDateOnly = typeof candidate === "string" && candidate.trim().length <= 10;
-      if (!isDateOnly) {
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (Array.isArray(trialBalanceRows)) {
+    for (const r of trialBalanceRows) {
+      if (!r?.code || deletedSet.has(r.code)) continue;
+      const existingAcc = uniqueAccounts[r.code];
+      if (!existingAcc) {
+        uniqueAccounts[r.code] = {
+          code: r.code,
+          name: r.name || r.code,
+          category: (r.category as CoaAccount["category"]) || "Aset Lancar",
+          normalBalance: r.normalBalance === "KREDIT" ? "KREDIT" : "DEBIT",
+        };
+      } else if (r.name && existingAcc.name === r.code) {
+        existingAcc.name = r.name;
       }
     }
   }
 
-  if (rawDate && rawCreatedAt) {
-    const cd = new Date(rawCreatedAt);
-    if (!isNaN(cd.getTime())) {
-      const dateStr = String(rawDate).slice(0, 10);
-      return `${dateStr} ${pad(cd.getHours())}:${pad(cd.getMinutes())}`;
-    }
-  }
-
-  if (rawDate) {
-    const dateStr = String(rawDate).slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
-      return `${dateStr} 00:00`;
-    }
-    return String(rawDate);
-  }
-
-  return "2026-02-01 00:00";
-}
-
-export function computeFinancialStatements(
-  data: Record<string, any[]>,
-  manualJournals: ManualJournal[] = [],
-  customAccounts: CoaAccount[] = [],
-  deletedCoaCodes: string[] = []
-): FinancialStatementsBundle {
-  const activeCoa: Record<string, CoaAccount> = { ...CHART_OF_ACCOUNTS };
-  customAccounts.forEach((acc) => {
-    activeCoa[acc.code] = acc;
-  });
-  deletedCoaCodes.forEach((c) => {
-    delete activeCoa[c];
-  });
-
-  // Strict status filters: do not include rejected, canceled, or voided transactions
-  const invoices = ((data?.invoices) || []).filter(
-    (inv) => inv && !["batal", "dibatalkan"].includes(normStr(inv.status).toLowerCase())
-  );
-  const supplierPos = ((data?.["supplier-pos"]) || []).filter(
-    (po) => po && !["dibatalkan", "ditolak", "batal", "draft"].includes(normStr(po.status).toLowerCase())
-  );
-  const purchaseRequests = ((data?.["purchase-requests"]) || []).filter(
-    (pr) => pr && !["dibatalkan", "ditolak", "batal"].includes(normStr(pr.status).toLowerCase())
-  );
-  const expenses = ((data?.expenses) || []).filter(
-    (ex) => {
-      if (!ex) return false;
-      const st = normStr(ex.status).toLowerCase();
-      return ["disetujui", "dibayar", "approved", "paid"].includes(st);
-    }
-  );
-  const products = (data?.products || []).filter(Boolean);
-  const stock = (data?.stock || []).filter(Boolean);
-  const projects = (data?.projects || []).filter(Boolean);
-
-  const journalLines: JournalLine[] = [];
-  let seq = 1;
-
-  const pushJournalPair = (
-    tanggal: string,
-    refNo: string,
-    sumber: JournalLine["sumber"],
-    project: string,
-    entries: { kodeAkun: string; keterangan: string; debit: number; kredit: number }[]
-  ) => {
-    const jNo = `JU-${String(seq++).padStart(4, "0")}`;
-    entries.forEach((e, idx) => {
-      if (e.debit === 0 && e.kredit === 0) return;
-      const acc = activeCoa[e.kodeAkun];
-      journalLines.push({
-        id: `${jNo}-${idx + 1}`,
-        journalNo: jNo,
-        tanggal: normStr(tanggal, "2026-02-01"),
-        refNo: normStr(refNo),
-        sumber,
-        keterangan: e.keterangan,
-        project: normStr(project),
-        kodeAkun: e.kodeAkun,
-        namaAkun: acc ? acc.name : e.kodeAkun,
-        debit: toNum(e.debit),
-        kredit: toNum(e.kredit),
-      });
-    });
-  };
-
-  // 1. Journal Entries from Client Invoices (Accrual + Cash Receipt)
-  for (const inv of invoices) {
-    const nomor = normStr(inv.nomor, `INV-${inv.id}`);
-    const tanggal = formatJournalDateTime(inv.tanggal || inv.date, inv.createdAt);
-    const customer = normStr(inv.customer, "Pelanggan");
-    const project = normStr(inv.project, "-");
-    const pph = toNum(inv.pph);
-    const tipePph = normStr(inv.tipePph || inv.pphMode);
-    const total = toNum(inv.total) || Math.max(0, toNum(inv.nilai) + toNum(inv.ppn) - pph);
-    const dpp = toNum(inv.nilai) || Math.round((total + pph) / 1.11);
-    const ppn = toNum(inv.ppn) || Math.max(0, (total + pph) - dpp);
-    const isLunas = normStr(inv.status).toLowerCase() === "lunas";
-    const terbayar = isLunas ? Math.max(toNum(inv.terbayar), total) : Math.min(total, toNum(inv.terbayar));
-
-    if (total > 0 || pph > 0) {
-      pushJournalPair(tanggal, nomor, "Invoice Client", project, [
-        {
-          kodeAkun: "110302",
-          keterangan: `Tagihan Piutang Invoice ${nomor} — ${customer}`,
-          debit: total,
-          kredit: 0,
-        },
-        ...(pph > 0
-          ? [
-              {
-                kodeAkun: "1105",
-                keterangan: `Uang Muka PPh (${tipePph || "Dipotong Pelanggan"}) atas ${nomor}`,
-                debit: pph,
-                kredit: 0,
-              },
-            ]
-          : []),
-        {
-          kodeAkun: "4000.01",
-          keterangan: `Pendapatan Penjualan Proyek (${customer}) — ${nomor}`,
-          debit: 0,
-          kredit: dpp,
-        },
-        ...(ppn > 0
-          ? [
-              {
-                kodeAkun: "2100",
-                keterangan: `PPN Keluaran atas ${nomor}`,
-                debit: 0,
-                kredit: ppn,
-              },
-            ]
-          : []),
-      ]);
-    }
-
-    if (terbayar > 0) {
-      const matchAcc =
-        String(inv.catatan || "").match(/\[AKUN:([^\]]+)\]/)?.[1] ||
-        (Array.isArray(inv._payments) && inv._payments[0]?.reference?.match(/\[(1000\.\d+)\]/)?.[1]);
-      const payMethodStr = String(inv._payments?.[0]?.method || (inv.catatan || "")).toUpperCase();
-      const targetKasCode = matchAcc
-        ? matchAcc
-        : payMethodStr.includes("TUNAI") || payMethodStr.includes("KAS")
-          ? "1000.01"
-          : "1000.02";
-      const targetKasLabel = activeCoa[targetKasCode]?.name || (targetKasCode === "1000.01" ? "Kas Kecil" : "Bank Mandiri PT GMP");
-
-      pushJournalPair(tanggal, `${nomor}/PAY`, "Pembayaran Invoice", project, [
-        {
-          kodeAkun: targetKasCode,
-          keterangan: `Penerimaan Pembayaran (${targetKasLabel}) ${nomor} dari ${customer}`,
-          debit: terbayar,
-          kredit: 0,
-        },
-        {
-          kodeAkun: "110302",
-          keterangan: `Pelunasan Piutang Usaha ${nomor} (${customer})`,
-          debit: 0,
-          kredit: terbayar,
-        },
-      ]);
-    }
-
-    // Jika Invoice Penjualan Retail (tanpa Project), catat HPP Retail (Debit 5102) & pengurangan Aset Persediaan (Kredit 1200)
-    const isRetailInv = !inv.projectId && (!inv.project || inv.project === "-");
-    if (isRetailInv && Array.isArray(inv.items) && inv.items.length > 0) {
-      const retailCost = inv.items.reduce((acc: number, it: any) => {
-        const qty = Math.max(1, toNum(it.qty || 1));
-        const prodMatch = products.find(
-          (p: any) =>
-            (it.productId && String(p.id) === String(it.productId)) ||
-            normStr(p.nama || p.name).toLowerCase() === normStr(it.name || it.nama || it.product?.name).toLowerCase()
-        );
-        const unitCost =
-          toNum(it.purchasePrice || it.hargaBeli || prodMatch?.hargaBeli || prodMatch?.purchasePrice) ||
-          Math.round(toNum(it.price || it.harga) * 0.7);
-        return acc + qty * unitCost;
-      }, 0);
-
-      if (retailCost > 0) {
-        pushJournalPair(tanggal, `${nomor}/HPP`, "HPP Penjualan Retail", "Penjualan Retail", [
-          {
-            kodeAkun: "5102",
-            keterangan: `HPP Penjualan Barang Retail atas Invoice ${nomor} (${customer})`,
-            debit: retailCost,
-            kredit: 0,
-          },
-          {
-            kodeAkun: "1200",
-            keterangan: `Pengurangan Aset Persediaan Barang atas Penjualan Retail ${nomor}`,
-            debit: 0,
-            kredit: retailCost,
-          },
-        ]);
-      }
-    }
-  }
-
-  // 2. Journal Entries from Supplier POs & Direct Retail Purchase Requests
-  // - Pengadaan untuk Project -> Debit 5101 (HPP Project) | Kredit 1000.01 (Kas) atau 210102 (Hutang Usaha)
-  // - Pembelian untuk Retail / Stok Gudang -> Debit 1200 (Aset Persediaan Barang Dagang) | Kredit 1000.01 (Kas) atau 210102 (Hutang Usaha)
-  let cogsProjectTotal = 0;
-  let cogsRetailTotal = journalLines
-    .filter((l) => l.kodeAkun === "5102")
-    .reduce((s, l) => s + l.debit - l.kredit, 0);
-  let cashOutDirectRetail = 0;
-
-  for (const po of supplierPos) {
-    const nomor = normStr(po.nomor, `PO-${po.id}`);
-    const tanggal = formatJournalDateTime(po.tanggal || po.date, po.createdAt);
-    const supplier = normStr(po.supplier, "Supplier");
-    const poSuffix = normStr(po.nomor).replace(/^(?:POD|PO-S|PO)\//i, "");
-    const linkedPr = purchaseRequests.find(
-      (pr: any) =>
-        (po.requestId && String(pr.id) === String(po.requestId)) ||
-        (po.request && po.request !== "-" && normStr(pr.nomor).toLowerCase() === normStr(po.request).toLowerCase()) ||
-        (pr.supplierPo && (String(pr.supplierPo.id) === String(po.id) || pr.supplierPo.number === po.nomor)) ||
-        (Array.isArray(pr.supplierPOs) && pr.supplierPOs.some((sp: any) => String(sp.id) === String(po.id) || sp.number === po.nomor)) ||
-        (po.nomor && String(pr.otherNote || "").includes(po.nomor)) ||
-        (poSuffix && pr.nomor && normStr(pr.nomor).replace(/^(?:PNJ|REQ|PR)\//i, "") === poSuffix) ||
-        (toNum(po.total) === toNum(pr.estimasi) && po.supplier && pr.supplier && normStr(po.supplier).toLowerCase() === normStr(pr.supplier).toLowerCase())
-    );
-    const hasValidProjectName =
-      po.project &&
-      !["-", "pengadaan & proyek", "pengadaan gudang", "stok", "retail", "stok gudang"].includes(
-        normStr(po.project).toLowerCase()
-      );
-    const isProjectPo = !!(
-      po.projectId ||
-      linkedPr?.projectId ||
-      hasValidProjectName ||
-      String(po.costType || linkedPr?.costType || "").toUpperCase() === "PROJECT"
-    );
-    const projectLabel = isProjectPo
-      ? normStr(hasValidProjectName ? po.project : (linkedPr?.project || po.projectKode || po.projectId), "Proyek")
-      : "Stok Gudang / Retail";
-
-    const total = toNum(po.total);
-    const statusLower = normStr(po.status).toLowerCase();
-    const isKasDirect =
-      String(po.paymentMethod || linkedPr?.paymentMethod || "").toUpperCase() === "KAS" ||
-      /kas|tunai|cash/i.test(String(po.paymentTerms || ""));
-    const isPrPaid =
-      Boolean(po.isPaid) ||
-      statusLower === "lunas" ||
-      statusLower === "selesai" ||
-      statusLower === "dibayar" ||
-      (statusLower.includes("lunas") && !statusLower.includes("belum")) ||
-      (linkedPr && (
-        normStr(linkedPr.status).toLowerCase() === "lunas" ||
-        normStr(linkedPr.status).toLowerCase() === "dibayar" ||
-        normStr(linkedPr.paymentStatus).toLowerCase() === "dibayar" ||
-        Boolean(linkedPr.isPaid) ||
-        !!linkedPr.paymentProofFileId ||
-        !!linkedPr.paymentProofFile ||
-        Boolean(String(linkedPr.otherNote || "").includes("[DIBAYAR"))
-      ));
-    const isPaidOrComplete = isKasDirect || Boolean(isPrPaid);
-
-    const poFundingSource =
-      po.fundingSource ||
-      linkedPr?.fundingSource ||
-      "1000.01";
-    const poFundingCode =
-      poFundingSource === "1000.02" || /mandiri|bank/i.test(String(poFundingSource))
-        ? "1000.02"
-        : (activeCoa[poFundingSource]?.code || "1000.01");
-    const poFundingLabel = activeCoa[poFundingCode]?.name || "Kas/Bank";
-
-    const debitAccountCode = isProjectPo ? "5101" : "1200";
-    const debitDesc = isProjectPo
-      ? `HPP Project Pengadaan PO ${nomor} — ${supplier} (${normStr(po.item, "Material Proyek")})`
-      : `Pembelian Aset Persediaan Stok/Retail PO ${nomor} — ${supplier} (${normStr(po.item, "Barang Stok")})`;
-
-    if (total > 0) {
-      if (isProjectPo) {
-        cogsProjectTotal += total;
-      }
-
-      if (isKasDirect) {
-        pushJournalPair(tanggal, nomor, "PO Supplier", projectLabel, [
-          {
-            kodeAkun: debitAccountCode,
-            keterangan: debitDesc,
-            debit: total,
-            kredit: 0,
-          },
-          {
-            kodeAkun: poFundingCode,
-            keterangan: `Pengeluaran ${poFundingLabel} Pembelian PO ${nomor} ke ${supplier}`,
-            debit: 0,
-            kredit: total,
-          },
-        ]);
-      } else {
-        pushJournalPair(tanggal, nomor, "PO Supplier", projectLabel, [
-          {
-            kodeAkun: debitAccountCode,
-            keterangan: debitDesc,
-            debit: total,
-            kredit: 0,
-          },
-          {
-            kodeAkun: "210102",
-            keterangan: `Hutang Usaha Supplier atas ${nomor} (${supplier})`,
-            debit: 0,
-            kredit: total,
-          },
-        ]);
-
-        if (isPaidOrComplete) {
-          pushJournalPair(tanggal, `${nomor}/SETTLE`, "Pelunasan PO", projectLabel, [
-            {
-              kodeAkun: "210102",
-              keterangan: `Penyelesaian Hutang PO Supplier ${nomor} — ${supplier}`,
-              debit: total,
-              kredit: 0,
-            },
-            {
-              kodeAkun: poFundingCode,
-              keterangan: `Pengeluaran ${poFundingLabel} Pelunasan PO ${nomor} ke ${supplier}`,
-              debit: 0,
-              kredit: total,
-            },
-          ]);
-        }
-      }
-    }
-  }
-
-  // 2b. Request Barang (Ambil Stok Gudang untuk Project & Pembelian Ritel Tunai / Tempo)
-  for (const pr of purchaseRequests) {
-    const stLower = normStr(pr.status).toLowerCase();
-    const rawStUpper = String(pr.rawStatus || "").toUpperCase();
-    const isApprovedOrDone =
-      ["disetujui", "dibayar", "dikirim", "diterima", "selesai", "lunas"].includes(stLower) ||
-      stLower.includes("diterima") ||
-      (stLower.includes("lunas") && !stLower.includes("belum")) ||
-      ["DISETUJUI", "DIBAYAR", "DIKIRIM", "DITERIMA"].includes(rawStUpper);
-    if (!isApprovedOrDone) continue;
-
-    const hasPo = supplierPos.some(
-      (po: any) =>
-        (po.requestId && String(po.requestId) === String(pr.id)) ||
-        (pr.nomor && po.request && normStr(po.request).toLowerCase() === normStr(pr.nomor).toLowerCase())
-    );
-    if (hasPo) continue;
-
-    const totalPr = toNum(pr.estimasi);
-    if (totalPr <= 0) continue;
-
-    const nomorPr = normStr(pr.nomor, `PR-${pr.id}`);
-    const tanggalPr = formatJournalDateTime(pr.tanggal || pr.date, pr.createdAt);
-    const isProjectPr =
-      String(pr.costType || "").toUpperCase() === "PROJECT" ||
-      !!(pr.projectId || (pr.project && pr.project !== "-"));
-    const projectLabel = isProjectPr ? normStr(pr.project, "Proyek") : "Stok Gudang / Retail";
-    const debitCode = isProjectPr ? "5101" : "1200";
-
-    const procSource = String(pr.procurementSource || "").toUpperCase();
-
-    // ─── Flow 1: Ambil Stok Gudang untuk Project (Internal Material Transfer) ───
-    if (procSource === "GUDANG") {
-      const isDispatchedOrReceived = ["dikirim", "diterima", "selesai"].includes(stLower);
-      if (isDispatchedOrReceived && isProjectPr) {
-        cogsProjectTotal += totalPr;
-        pushJournalPair(tanggalPr, nomorPr, "Request Barang / Ritel", projectLabel, [
-          {
-            kodeAkun: "5101",
-            keterangan: `HPP Project (Bahan/Material dari Gudang) ${nomorPr} (${normStr(pr.item, pr.tujuan)})`,
-            debit: totalPr,
-            kredit: 0,
-          },
-          {
-            kodeAkun: "1200",
-            keterangan: `Pengeluaran Persediaan Barang Gudang ${nomorPr}`,
-            debit: 0,
-            kredit: totalPr,
-          },
-        ]);
-      }
-      continue;
-    }
-
-    // ─── Flow 2 & 3: Pembelian Ritel / Non-PO (Tunai vs Hutang/Tempo) ───
-    const isRetailSource = procSource === "RETAIL" || !procSource || procSource === "SUPPLIER";
-    if (!isRetailSource) continue;
-
-    const isKasPr = String(pr.paymentMethod || "").toUpperCase() === "KAS";
-    const isPaid =
-      String(pr.paymentStatus || "").toUpperCase() === "DIBAYAR" ||
-      !!pr.paymentProofFileId ||
-      !!pr.buktiPembayaran ||
-      stLower === "dibayar" ||
-      stLower === "lunas" ||
-      (stLower.includes("lunas") && !stLower.includes("belum")) ||
-      (pr.otherNote as string)?.includes("[DIBAYAR");
-
-    const prFundingCode =
-      pr.fundingSource === "1000.02" || /mandiri|bank/i.test(String(pr.fundingSource || ""))
-        ? "1000.02"
-        : pr.fundingSource === "1000.01" || /kecil|petty/i.test(String(pr.fundingSource || ""))
-          ? "1000.01"
-          : (activeCoa[pr.fundingSource]?.code || "1000.01");
-    const prFundingLabel = activeCoa[prFundingCode]?.name || "Kas Kecil";
-
-    if (isKasPr) {
-      // Pembelian Ritel Tunai / Lunas: Jurnal Kas Keluar tercatat saat ditandai Dibayar
-      if (!isPaid && !["dibayar", "dikirim", "diterima", "selesai"].includes(stLower)) continue;
-
-      if (isProjectPr) cogsProjectTotal += totalPr;
-      cashOutDirectRetail += totalPr;
-
-      const debitDesc = isProjectPr
-        ? `HPP Project Beli Ritel Tunai ${nomorPr} (${normStr(pr.item, pr.tujuan)})`
-        : `Pembelian Aset Persediaan Ritel Tunai ${nomorPr} (${normStr(pr.item, pr.tujuan)})`;
-
-      pushJournalPair(tanggalPr, nomorPr, "Request Barang / Ritel", projectLabel, [
-        {
-          kodeAkun: debitCode,
-          keterangan: debitDesc,
-          debit: totalPr,
-          kredit: 0,
-        },
-        {
-          kodeAkun: prFundingCode,
-          keterangan: `Pengeluaran ${prFundingLabel} Beli Ritel ${nomorPr}`,
-          debit: 0,
-          kredit: totalPr,
-        },
-      ]);
-    } else {
-      // Pembelian Ritel Hutang / Tempo / Nota Bon Toko
-      const isDispatchedOrReceived =
-        ["dikirim", "diterima", "selesai", "lunas"].includes(stLower) ||
-        stLower.includes("diterima") ||
-        stLower.includes("dikirim") ||
-        stLower.includes("lunas") ||
-        ["DIKIRIM", "DITERIMA"].includes(rawStUpper);
-
-      // Tahap 1: Pengakuan Hutang saat barang & nota bon dikirim/diterima
-      if (isDispatchedOrReceived || isPaid) {
-        if (isProjectPr) cogsProjectTotal += totalPr;
-
-        const debitDesc = isProjectPr
-          ? `HPP Project Beli Ritel Tempo ${nomorPr} (${normStr(pr.item, pr.tujuan)})`
-          : `Persediaan Beli Ritel Tempo ${nomorPr} (${normStr(pr.item, pr.tujuan)})`;
-
-        pushJournalPair(tanggalPr, nomorPr, "Request Barang / Ritel", projectLabel, [
-          {
-            kodeAkun: debitCode,
-            keterangan: debitDesc,
-            debit: totalPr,
-            kredit: 0,
-          },
-          {
-            kodeAkun: "210102",
-            keterangan: `Hutang Usaha Toko Ritel ${nomorPr} (${normStr(pr.supplier, "Toko")})`,
-            debit: 0,
-            kredit: totalPr,
-          },
-        ]);
-      }
-
-      // Tahap 2: Pelunasan Hutang saat Finance bayar
-      if (isPaid) {
-        cashOutDirectRetail += totalPr;
-        pushJournalPair(tanggalPr, nomorPr, "Request Barang / Ritel", projectLabel, [
-          {
-            kodeAkun: "210102",
-            keterangan: `Pelunasan Hutang Toko Ritel ${nomorPr}`,
-            debit: totalPr,
-            kredit: 0,
-          },
-          {
-            kodeAkun: prFundingCode,
-            keterangan: `Pengeluaran ${prFundingLabel} Pelunasan Hutang ${nomorPr}`,
-            debit: 0,
-            kredit: totalPr,
-          },
-        ]);
-      }
-    }
-  }
-
-  // 3. Journal Entries from Operational Expenses (Accrual + Reimbursement Payout)
-  for (const ex of expenses) {
-    const refNo = `EXP-${String(ex.id).padStart(3, "0")}`;
-    const tanggal = formatJournalDateTime(ex.tanggal || ex.date, ex.createdAt);
-    const pelapor = normStr(ex.pelapor, "Staf");
-    const kategori = normStr(ex.kategori, "Operasional");
-    const project = normStr(ex.project, "Operasional Umum");
-    const nominal = toNum(ex.nominal);
-    const alasan = normStr(ex.alasan, kategori);
-    const isDibayar = normStr(ex.status).toLowerCase() === "dibayar";
-    const coaExpenseCode = resolveExpenseCoaCode(kategori, alasan);
-    const isReimburse =
-      coaExpenseCode === "6202.08" ||
-      /reimburse/i.test(`${kategori} ${alasan}`);
-
-    if (nominal > 0) {
-      pushJournalPair(
-        tanggal,
-        refNo,
-        isReimburse ? "Reimburse" : "Pengeluaran (Expense)",
-        project,
-        [
-          {
-            kodeAkun: coaExpenseCode,
-            keterangan: `${isReimburse ? "Beban Reimburse" : `Beban ${kategori}`}: ${alasan} (${pelapor})`,
-            debit: nominal,
-            kredit: 0,
-          },
-          {
-            kodeAkun: "2103",
-            keterangan: `Kewajiban Biaya/Reimbursement ${kategori} — ${pelapor}`,
-            debit: 0,
-            kredit: nominal,
-          },
-        ]
-      );
-
-      if (isDibayar) {
-        pushJournalPair(
-          tanggal,
-          `${refNo}/PAY`,
-          isReimburse ? "Pembayaran Reimburse" : "Pembayaran Pengeluaran",
-          project,
-          [
-            {
-              kodeAkun: "2103",
-              keterangan: `Pelunasan Biaya/Reimbursement ${refNo} kepada ${pelapor}`,
-              debit: nominal,
-              kredit: 0,
-            },
-            {
-              kodeAkun: "1000.01",
-              keterangan: `Pengeluaran Kas/Bank ${kategori} (${pelapor})`,
-              debit: 0,
-              kredit: nominal,
-            },
-          ]
-        );
-      }
-    }
-  }
-
-  // 3b. Manual Journals (Entri Jurnal Penyesuaian Manual)
-  for (const mj of manualJournals) {
-    const jNo = mj.journalNo || `JM-${String(seq++).padStart(4, "0")}`;
-    const tanggal = formatJournalDateTime(mj.tanggal, mj.createdAt);
-    const refNo = normStr(mj.refNo, "-");
-    const project = normStr(mj.project, "-");
-
-    (mj.lines || []).forEach((l, idx) => {
-      const d = toNum(l.debit);
-      const k = toNum(l.kredit);
-      if (d === 0 && k === 0) return;
-      const acc = activeCoa[l.kodeAkun];
-      journalLines.push({
-        id: `${jNo}-${idx + 1}`,
-        journalNo: jNo,
-        tanggal,
-        refNo,
-        sumber: "Jurnal Manual",
-        keterangan: l.keterangan || mj.keterangan,
-        project,
-        kodeAkun: l.kodeAkun,
-        namaAkun: acc ? acc.name : l.kodeAkun,
-        debit: d,
-        kredit: k,
-      });
-    });
-  }
-
-  // 3c. Journal Entries from Payroll (Beban Gaji, Titipan PPh 21, Titipan BPJS, Kas/Bank)
-  const payrollSlips = ((data?.payrollSlips || data?.payroll || []) as any[]).filter(
-    (p) => p && normStr(p.status).toUpperCase() === "PAID"
-  );
-  for (const p of payrollSlips) {
-    const slipNo = normStr(p.nomor, `PAY-${p.period}-${p.userId || p.id}`);
-    const tanggal = formatJournalDateTime(p.paidAt ? String(p.paidAt) : p.tanggal, p.createdAt);
-    const karyawan = normStr(p.userName || p.user?.name, `Karyawan #${p.userId}`);
-    const gross = toNum(p.grossSalary || p.gross);
-    const pph21 = toNum(p.pph21);
-    const bpjs = toNum(p.bpjs);
-    const net = toNum(p.netSalary || p.net) || Math.max(0, gross - pph21 - bpjs);
-
-    if (gross > 0) {
-      const pairLines: Array<{ kodeAkun: string; keterangan: string; debit: number; kredit: number }> = [
-        {
-          kodeAkun: "6201.01",
-          keterangan: `Beban Gaji Karyawan (${karyawan} - Periode ${p.period})`,
-          debit: gross,
-          kredit: 0,
-        },
-      ];
-
-      if (pph21 > 0) {
-        pairLines.push({
-          kodeAkun: "2105",
-          keterangan: `Hutang/Titipan PPh 21 Gaji (${karyawan} - ${p.period})`,
-          debit: 0,
-          kredit: pph21,
-        });
-      }
-      if (bpjs > 0) {
-        pairLines.push({
-          kodeAkun: "2107",
-          keterangan: `Hutang/Titipan BPJS Karyawan (${karyawan} - ${p.period})`,
-          debit: 0,
-          kredit: bpjs,
-        });
-      }
-      pairLines.push({
-        kodeAkun: "1000.02",
-        keterangan: `Pembayaran Net Gaji ke Rekening (${karyawan} - ${p.period})`,
-        debit: 0,
-        kredit: net,
-      });
-
-      pushJournalPair(
-        tanggal,
-        slipNo,
-        "Payroll & Gaji",
-        "Operasional Umum",
-        pairLines
-      );
-    }
-  }
-
-  // Sort journal lines chronologically (newest first for display, keeping pair order intact)
-  const totalDebit = journalLines.reduce((sum, l) => sum + l.debit, 0);
-  const totalKredit = journalLines.reduce((sum, l) => sum + l.kredit, 0);
-
-  // 4. Income Statement (Laba Rugi)
-  let revenueGross = 0;
-  let revenueDpp = 0;
-  let ppnKeluaran = 0;
-  let totalPphWithheld = 0;
-  let paidCashIn = 0;
-
-  for (const inv of invoices) {
-    const pph = toNum(inv.pph);
-    const total = toNum(inv.total) || Math.max(0, toNum(inv.nilai) + toNum(inv.ppn) - pph);
-    const dpp = toNum(inv.nilai) || Math.round((total + pph) / 1.11);
-    const ppn = toNum(inv.ppn) || Math.max(0, (total + pph) - dpp);
-    const isLunas = normStr(inv.status).toLowerCase() === "lunas";
-    const terbayar = isLunas ? Math.max(toNum(inv.terbayar), total) : Math.min(total, toNum(inv.terbayar));
-
-    revenueGross += (dpp + ppn);
-    revenueDpp += dpp;
-    ppnKeluaran += ppn;
-    totalPphWithheld += pph;
-    paidCashIn += terbayar;
-  }
-
-  const manual5101 = journalLines
-    .filter((l) => l.sumber === "Jurnal Manual" && l.kodeAkun === "5101")
-    .reduce((s, l) => s + l.debit - l.kredit, 0);
-  const manual5102 = journalLines
-    .filter((l) => l.sumber === "Jurnal Manual" && l.kodeAkun === "5102")
-    .reduce((s, l) => s + l.debit - l.kredit, 0);
-
-  const cogsProject = Math.max(0, cogsProjectTotal + manual5101);
-  const cogsRetail = Math.max(0, cogsRetailTotal + manual5102);
-  const cogsTotal = cogsProject + cogsRetail;
-  const grossProfit = revenueDpp - cogsTotal;
-  const grossMarginPct = revenueDpp > 0 ? Math.round((grossProfit / revenueDpp) * 1000) / 10 : 0;
-
-  const opexMap = new Map<string, { nominal: number; count: number }>();
-  let opexTotal = 0;
-  for (const ex of expenses) {
-    const kat = normStr(ex.kategori, "Operasional Lainnya");
-    const nom = toNum(ex.nominal);
-    opexTotal += nom;
-    const prev = opexMap.get(kat) || { nominal: 0, count: 0 };
-    opexMap.set(kat, { nominal: prev.nominal + nom, count: prev.count + 1 });
-  }
-
-  const opexByCategory = Array.from(opexMap.entries())
-    .map(([kategori, v]) => ({ kategori, nominal: v.nominal, count: v.count }))
-    .sort((a, b) => b.nominal - a.nominal);
-
-  const operatingProfit = grossProfit - opexTotal;
-  const netProfit = operatingProfit;
-  const netMarginPct = revenueDpp > 0 ? Math.round((netProfit / revenueDpp) * 1000) / 10 : 0;
-
-  // Per-Project P&L Breakdown
-  const projectKeySet = new Set<string>();
-  projects.forEach((p: any) => {
-    const code = normStr(p.kode, "");
-    if (code && code !== "-") projectKeySet.add(code);
-  });
-  invoices.forEach((inv: any) => {
-    const code = normStr(inv.project, "");
-    if (code && code !== "-") projectKeySet.add(code);
-  });
-  expenses.forEach((ex: any) => {
-    const code = normStr(ex.project, "");
-    if (code && code !== "-") projectKeySet.add(code);
-  });
-
-  const projectRows: ProjectPnlRow[] = Array.from(projectKeySet).map((projCode) => {
-    const pObj = projects.find((p: any) => normStr(p.kode) === projCode || normStr(p.nama) === projCode);
-    const pInvs = invoices.filter((inv: any) => normStr(inv.project) === projCode);
-    const pExps = expenses.filter((ex: any) => normStr(ex.project) === projCode);
-    const pPos = supplierPos.filter(
-      (po: any) => normStr(po.project) === projCode || normStr(po.projectKode) === projCode
-    );
-
-    const pRevGross = pInvs.reduce((s, i) => s + (toNum(i.total) || toNum(i.nilai) + toNum(i.ppn)), 0);
-    const pRevDpp = pInvs.reduce((s, i) => {
-      const tot = toNum(i.total) || toNum(i.nilai) + toNum(i.ppn);
-      return s + (toNum(i.nilai) || Math.round(tot / 1.11));
-    }, 0);
-    const pPpn = Math.max(0, pRevGross - pRevDpp);
-    const pPaid = pInvs.reduce((s, i) => {
-      const tot = toNum(i.total) || toNum(i.nilai) + toNum(i.ppn);
-      const lunas = normStr(i.status).toLowerCase() === "lunas";
-      return s + (lunas ? Math.max(toNum(i.terbayar), tot) : Math.min(tot, toNum(i.terbayar)));
-    }, 0);
-    const pAr = Math.max(0, pRevGross - pPaid);
-    const pCogs = pPos.reduce((s, po) => s + toNum(po.total), 0);
-    const pOpex = pExps.reduce((s, ex) => s + toNum(ex.nominal), 0);
-    const pGross = pRevDpp - pCogs;
-    const pNet = pGross - pOpex;
-    const pMargin = pRevDpp > 0 ? Math.round((pNet / pRevDpp) * 1000) / 10 : 0;
-
-    return {
-      project: projCode,
-      customer: normStr(pObj?.customer || pInvs[0]?.customer, "Internal / Umum"),
-      revenueGross: pRevGross,
-      revenueDpp: pRevDpp,
-      ppnKeluaran: pPpn,
-      paidCashIn: pPaid,
-      arOutstanding: pAr,
-      cogsPo: pCogs,
-      opexExpense: pOpex,
-      grossProfit: pGross,
-      netProfit: pNet,
-      marginPct: pMargin,
-      statusKesehatan: pNet < 0 ? "Rugi" : pMargin < 15 ? "Waspada" : "Sehat",
-    };
-  });
-
-  // 5. Cash Flow Statement (Arus Kas - Metode Langsung)
-  const cashFlowItems: CashFlowItem[] = [];
-  let cashInCustomers = 0;
-  let cashOutSuppliers = 0;
-  let cashOutExpenses = 0;
-
-  for (const inv of invoices) {
-    const total = toNum(inv.total) || toNum(inv.nilai) + toNum(inv.ppn);
-    const isLunas = normStr(inv.status).toLowerCase() === "lunas";
-    const terbayar = isLunas ? Math.max(toNum(inv.terbayar), total) : Math.min(total, toNum(inv.terbayar));
-    if (terbayar > 0) {
-      cashInCustomers += terbayar;
-      cashFlowItems.push({
-        id: `CF-IN-${inv.id || inv.nomor}`,
-        tanggal: normStr(inv.tanggal, "2026-02-01"),
-        refNo: normStr(inv.nomor),
-        kategori: "Arus Kas Masuk (Pelanggan)",
-        pihak: normStr(inv.customer),
-        project: normStr(inv.project),
-        keterangan: `Pembayaran Invoice ${normStr(inv.nomor)} (${normStr(inv.status)})`,
-        masuk: terbayar,
-        keluar: 0,
-      });
-    }
-  }
-
-  for (const po of supplierPos) {
-    const statusLower = normStr(po.status).toLowerCase();
-    const isKasDirect =
-      String(po.paymentMethod || "").toUpperCase() === "KAS" ||
-      /kas|tunai|cash/i.test(String(po.paymentTerms || ""));
-    const isPaidOrComplete =
-      isKasDirect || statusLower === "selesai" || statusLower === "lunas" || statusLower === "dibayar";
-    const total = toNum(po.total);
-    if (isPaidOrComplete && total > 0) {
-      cashOutSuppliers += total;
-      cashFlowItems.push({
-        id: `CF-PO-${po.id || po.nomor}`,
-        tanggal: normStr(po.tanggal, "2026-02-01"),
-        refNo: normStr(po.nomor),
-        kategori: "Arus Kas Keluar (Supplier PO)",
-        pihak: normStr(po.supplier),
-        project: normStr(po.project, "Pengadaan Gudang"),
-        keterangan: `Pembayaran PO Supplier ${normStr(po.nomor)} — ${normStr(po.item)}`,
-        masuk: 0,
-        keluar: total,
-      });
-    }
-  }
-  cashOutSuppliers += cashOutDirectRetail;
-
-  for (const ex of expenses) {
-    const isDibayar = normStr(ex.status).toLowerCase() === "dibayar";
-    const nominal = toNum(ex.nominal);
-    if (isDibayar && nominal > 0) {
-      cashOutExpenses += nominal;
-      cashFlowItems.push({
-        id: `CF-EX-${ex.id}`,
-        tanggal: normStr(ex.tanggal, "2026-02-01"),
-        refNo: `EXP-${String(ex.id).padStart(3, "0")}`,
-        kategori: "Arus Kas Keluar (Biaya Operasional)",
-        pihak: normStr(ex.pelapor),
-        project: normStr(ex.project),
-        keterangan: `Reimbursement ${normStr(ex.kategori)}: ${normStr(ex.alasan)}`,
-        masuk: 0,
-        keluar: nominal,
-      });
-    }
-  }
-
-  let cashOutPayroll = 0;
-  for (const p of payrollSlips) {
-    const net = toNum(p.netSalary || p.net);
-    const slipNo = normStr(p.nomor, `PAY-${p.period}-${p.userId || p.id}`);
-    const tanggal = normStr(p.paidAt ? String(p.paidAt).slice(0, 10) : p.tanggal, `${p.period}-28`);
-    const karyawan = normStr(p.userName || p.user?.name, `Karyawan #${p.userId}`);
-    if (net > 0) {
-      cashOutPayroll += net;
-      cashFlowItems.push({
-        id: `CF-PAY-${p.id || slipNo}`,
-        tanggal,
-        refNo: slipNo,
-        kategori: "Arus Kas Keluar (Gaji Karyawan)",
-        pihak: karyawan,
-        project: "Operasional Umum",
-        keterangan: `Pembayaran Gaji Karyawan Periode ${p.period}`,
-        masuk: 0,
-        keluar: net,
-      });
-    }
-  }
-
-  const totalCashIn = Number.isFinite(cashInCustomers) ? cashInCustomers : 0;
-  const totalCashOut = Number.isFinite(cashOutSuppliers + cashOutExpenses + cashOutPayroll)
-    ? cashOutSuppliers + cashOutExpenses + cashOutPayroll
-    : 0;
-  const netCashFlow = totalCashIn - totalCashOut;
-  const cashConversionRatePct = revenueGross > 0 && Number.isFinite(totalCashIn)
-    ? Math.round((totalCashIn / revenueGross) * 1000) / 10
-    : 0;
-
-  // 6. Balance Sheet (Neraca: Aset = Kewajiban + Ekuitas)
-  // Compute Warehouse Inventory Value from products/stock
-  let persediaanBarang = 0;
-  if (products.length > 0) {
-    for (const prod of products) {
-      const qty = toNum(prod.stok ?? prod.tersedia ?? prod.qty ?? 0);
-      const hppUnit = toNum(prod.hargaBeli) || Math.round(toNum(prod.hargaJual) * 0.7);
-      persediaanBarang += qty * hppUnit;
-    }
-  } else if (stock.length > 0) {
-    for (const st of stock) {
-      const qty = toNum(st.tersedia ?? st.stok ?? 0);
-      persediaanBarang += qty * toNum(st.hargaBeli || 500000);
-    }
-  }
-
-  const uangMukaPph = totalPphWithheld;
-  const piutangUsaha = Math.max(0, (revenueGross - uangMukaPph) - paidCashIn);
-  const ap210102Lines = journalLines.filter((l) => l.kodeAkun === "210102");
-  const hutangSupplier = Math.max(
-    0,
-    ap210102Lines.reduce((s, l) => s + l.kredit - l.debit, 0)
-  );
-  const inv1200Lines = journalLines.filter((l) => l.kodeAkun === "1200");
-  const netInvPurchases = inv1200Lines.reduce((s, l) => s + l.debit - l.kredit, 0);
-  const initialPhysicalStock = persediaanBarang;
-  persediaanBarang = Math.max(0, initialPhysicalStock + netInvPurchases);
-  const hutangReimbursement = Math.max(0, opexTotal - cashOutExpenses);
-  const hutangPpnKeluaran = ppnKeluaran;
-
-  // Working capital reserve covers initial warehouse inventory + base treasury buffer if netCashFlow < 0
-  const baseWorkingCapitalCash = netCashFlow < 0 ? Math.abs(netCashFlow) + 25_000_000 : 0;
-  const kasDanBank = netCashFlow + baseWorkingCapitalCash;
-  const modalKerjaAwal = initialPhysicalStock + baseWorkingCapitalCash;
-  const labaBerjalan = netProfit;
-
-  // 7. COA Trial Balance Summary (Aggregates standard + custom user accounts + manual journals)
-  // Deduplicate by acc.code so legacy aliases do not duplicate rows or React keys
-  const uniqueAccountsMap: Record<string, CoaAccount> = {};
-  for (const [key, acc] of Object.entries(activeCoa)) {
-    if (deletedCoaCodes.includes(acc.code) || deletedCoaCodes.includes(key)) continue;
-    if (!uniqueAccountsMap[acc.code] || key === acc.code) {
-      uniqueAccountsMap[acc.code] = { ...acc };
-    }
-  }
-
-  // Auto-infer parentCode for dot-notation sub-accounts (e.g. 6201.02 -> 6201) if not explicitly set
-  for (const acc of Object.values(uniqueAccountsMap)) {
+  // Infer parent for dot notation (e.g. 1000.01 -> 1000, 6201.02 -> 6201) if not explicitly set
+  for (const acc of Object.values(uniqueAccounts)) {
     if (!acc.parentCode && acc.code.includes(".")) {
       const prefix = acc.code.split(".")[0];
-      if (prefix && uniqueAccountsMap[prefix]) {
+      if (prefix && uniqueAccounts[prefix]) {
         acc.parentCode = prefix;
       }
     }
   }
 
-  const directMutasiMap: Record<string, { d: number; k: number }> = {};
-  for (const acc of Object.values(uniqueAccountsMap)) {
-    const lines = journalLines.filter((l) => l.kodeAkun === acc.code);
-    let d = lines.reduce((s, l) => s + l.debit, 0);
-    let k = lines.reduce((s, l) => s + l.kredit, 0);
-
-    if (acc.code === "1200" || acc.code === "1103") {
-      d += initialPhysicalStock;
-    } else if (acc.code === "310001" || acc.code === "3101") {
-      k += modalKerjaAwal;
-    } else if (acc.code === "3102") {
-      if (labaBerjalan >= 0) k += labaBerjalan;
-      else d += Math.abs(labaBerjalan);
+  // Direct mutasi map from trial balance rows
+  const tbMap = new Map<string, { d: number; k: number }>();
+  if (Array.isArray(trialBalanceRows)) {
+    for (const r of trialBalanceRows) {
+      tbMap.set(r.code, {
+        d: Number(r.totalDebit || 0),
+        k: Number(r.totalCredit || 0),
+      });
     }
-    directMutasiMap[acc.code] = { d, k };
   }
 
+  const directMutasi: Record<string, { d: number; k: number }> = {};
+  for (const code of Object.keys(uniqueAccounts)) {
+    directMutasi[code] = tbMap.get(code) || { d: 0, k: 0 };
+  }
+
+  // Build tree relations
   const childrenMap: Record<string, CoaAccount[]> = {};
   const rootAccounts: CoaAccount[] = [];
-  for (const acc of Object.values(uniqueAccountsMap)) {
-    const pCode = acc.parentCode && uniqueAccountsMap[acc.parentCode] ? acc.parentCode : undefined;
+
+  for (const acc of Object.values(uniqueAccounts)) {
+    const pCode = acc.parentCode && uniqueAccounts[acc.parentCode] ? acc.parentCode : undefined;
     if (pCode) {
       if (!childrenMap[pCode]) childrenMap[pCode] = [];
       childrenMap[pCode].push(acc);
@@ -1302,6 +474,7 @@ export function computeFinancialStatements(
 
   const sortByCode = (a: CoaAccount, b: CoaAccount) =>
     a.code.localeCompare(b.code, undefined, { numeric: true });
+
   rootAccounts.sort(sortByCode);
   for (const list of Object.values(childrenMap)) {
     list.sort(sortByCode);
@@ -1310,7 +483,7 @@ export function computeFinancialStatements(
   function computeSubtreeTotals(code: string, visited = new Set<string>()): { d: number; k: number } {
     if (visited.has(code)) return { d: 0, k: 0 };
     visited.add(code);
-    const base = directMutasiMap[code] || { d: 0, k: 0 };
+    const base = directMutasi[code] || { d: 0, k: 0 };
     let totalD = base.d;
     let totalK = base.k;
     for (const child of childrenMap[code] || []) {
@@ -1321,16 +494,16 @@ export function computeFinancialStatements(
     return { d: totalD, k: totalK };
   }
 
-  const coaBalances: CoaTrialBalanceRow[] = [];
-  function traverseCoa(acc: CoaAccount, depth: number, visited = new Set<string>()) {
+  const result: CoaTrialBalanceRow[] = [];
+  function traverse(acc: CoaAccount, depth: number, visited = new Set<string>()) {
     if (visited.has(acc.code)) return;
     visited.add(acc.code);
     const kids = childrenMap[acc.code] || [];
     const { d, k } = computeSubtreeTotals(acc.code);
     const endingBalance = acc.normalBalance === "DEBIT" ? d - k : k - d;
-    const parentAcc = acc.parentCode ? uniqueAccountsMap[acc.parentCode] : undefined;
+    const parentAcc = acc.parentCode ? uniqueAccounts[acc.parentCode] : undefined;
 
-    coaBalances.push({
+    result.push({
       code: acc.code,
       name: acc.name,
       category: acc.category,
@@ -1341,91 +514,152 @@ export function computeFinancialStatements(
       parentCode: parentAcc?.code,
       parentName: parentAcc?.name,
       depth,
-      isHeader: kids.length > 0,
+      isHeader: kids.length > 0 || acc.isPostable === false,
     });
 
     for (const child of kids) {
-      traverseCoa(child, depth + 1, visited);
+      traverse(child, depth + 1, visited);
     }
   }
 
   for (const root of rootAccounts) {
-    traverseCoa(root, 0);
+    traverse(root, 0);
   }
 
-  const totalAsetLancar = kasDanBank + piutangUsaha + persediaanBarang + uangMukaPph;
-  const totalKewajiban = hutangSupplier + hutangReimbursement + hutangPpnKeluaran;
-  const totalEkuitas = modalKerjaAwal + labaBerjalan;
-  const totalPasiva = totalKewajiban + totalEkuitas;
+  return result;
+}
 
-  const sortedJournalLines = [...journalLines].sort((a, b) => {
-    // 1. Tanggal terbaru paling atas
-    const dateCmp = (b.tanggal || "").localeCompare(a.tanggal || "");
-    if (dateCmp !== 0) return dateCmp;
-
-    // 2. Nomor jurnal terbaru paling atas
-    if (a.journalNo !== b.journalNo) {
-      return b.journalNo.localeCompare(a.journalNo, undefined, { numeric: true });
-    }
-
-    // 3. Di dalam jurnal yang sama, baris debit tetap di atas baris kredit
-    return a.id.localeCompare(b.id, undefined, { numeric: true });
+/**
+ * Fallback financial bundle when waiting for server response
+ */
+export function computeFinancialStatements(
+  _data?: Record<string, any[]>,
+  _manualJournals: ManualJournal[] = [],
+  _customAccounts: CoaAccount[] = [],
+  _deletedCoaCodes: string[] = []
+): FinancialStatementsBundle {
+  const mergedMap: Record<string, CoaAccount> = { ...CHART_OF_ACCOUNTS };
+  _customAccounts.forEach((acc) => {
+    mergedMap[acc.code] = acc;
   });
+  const coaBalances = buildCoaTree(mergedMap, [], _deletedCoaCodes);
 
-  return {
-    journalLines: sortedJournalLines,
-    totalDebit,
-    totalKredit,
-    isJournalBalanced: totalDebit === totalKredit,
-    coaBalances,
-    incomeStatement: {
+  const projects = _data?.projects ?? [];
+  const invoices = _data?.invoices ?? [];
+  const supplierPos = _data?.["supplier-pos"] ?? [];
+  const expenses = _data?.expenses ?? [];
+
+  const projectRows: ProjectPnlRow[] = projects.map((p: any) => {
+    const pId = String(p.id ?? "");
+    const pName = String(p.nama || p.name || `Project #${pId}`);
+    const pInvs = invoices.filter(
+      (i: any) =>
+        !i.isProforma &&
+        i.status !== "Dibatalkan" &&
+        i.status !== "BATAL" &&
+        (String(i.projectId ?? "") === pId || (pName && i.project === pName))
+    );
+    const pPos = supplierPos.filter(
+      (po: any) =>
+        po.status !== "Dibatalkan" &&
+        po.status !== "Ditolak" &&
+        (String(po.projectId ?? "") === pId || (pName && po.project === pName))
+    );
+    const pExps = expenses.filter(
+      (e: any) =>
+        (e.status === "Disetujui" || e.status === "Dibayar" || e.status === "DISETUJUI" || e.status === "DIBAYAR") &&
+        (String(e.projectId ?? "") === pId || (pName && e.project === pName))
+    );
+
+    const revenueDpp = pInvs.reduce((s: number, i: any) => s + Number(i.nilai || i.amount || 0), 0);
+    const ppnKeluaran = pInvs.reduce((s: number, i: any) => s + Number(i.ppn || 0), 0);
+    const revenueGross = pInvs.reduce((s: number, i: any) => s + Number(i.total || 0), 0) || revenueDpp + ppnKeluaran;
+    const paidCashIn = pInvs.reduce((s: number, i: any) => {
+      const tot = Number(i.total || 0);
+      const paid = Number(i.terbayar ?? i.paidAmount ?? 0);
+      return s + (i.status === "Lunas" || i.status === "PAID" ? Math.max(paid, tot) : Math.min(tot || paid, paid));
+    }, 0);
+    const arOutstanding = Math.max(0, revenueGross - paidCashIn);
+    const cogsPo = pPos.reduce((s: number, po: any) => s + Number(po.dpp || po.total || 0), 0);
+    const opexExpense = pExps.reduce((s: number, e: any) => s + Number(e.nominal || e.amount || 0), 0);
+    const grossProfit = revenueDpp - cogsPo;
+    const netProfit = grossProfit - opexExpense;
+    const marginPct = revenueDpp > 0 ? Number(((netProfit / revenueDpp) * 100).toFixed(1)) : 0;
+    const statusKesehatan = netProfit < 0 ? "RUGI" : marginPct >= 15 ? "SEHAT" : "WASPADA";
+
+    return {
+      project: pName,
+      customer: p.customer || "-",
+      pic: p.pm || p.pic || "-",
       revenueGross,
       revenueDpp,
       ppnKeluaran,
-      cogsProject,
-      cogsRetail,
-      cogsTotal,
+      paidCashIn,
+      arOutstanding,
+      cogsPo,
+      opexExpense,
       grossProfit,
-      grossMarginPct,
-      opexByCategory,
-      opexTotal,
-      operatingProfit,
       netProfit,
-      netMarginPct,
+      marginPct,
+      statusKesehatan,
+    };
+  });
+
+  return {
+    journalLines: [],
+    totalDebit: 0,
+    totalKredit: 0,
+    isJournalBalanced: true,
+    coaBalances,
+    incomeStatement: {
+      revenueGross: 0,
+      revenueDpp: 0,
+      ppnKeluaran: 0,
+      cogsProject: 0,
+      cogsRetail: 0,
+      cogsTotal: 0,
+      grossProfit: 0,
+      grossMarginPct: 0,
+      opexByCategory: [],
+      opexTotal: 0,
+      operatingProfit: 0,
+      netProfit: 0,
+      netMarginPct: 0,
       projectRows,
     },
     balanceSheet: {
       assets: {
-        kasDanBank,
-        piutangUsaha,
-        persediaanBarang,
-        uangMukaPph,
-        totalAsetLancar,
+        kasDanBank: 0,
+        piutangUsaha: 0,
+        persediaanBarang: 0,
+        uangMukaPph: 0,
+        ppnMasukan: 0,
+        totalAsetLancar: 0,
       },
       liabilities: {
-        hutangSupplier,
-        hutangReimbursement,
-        hutangPpnKeluaran,
-        totalKewajiban,
+        hutangSupplier: 0,
+        hutangReimbursement: 0,
+        hutangPpnKeluaran: 0,
+        totalKewajiban: 0,
       },
       equity: {
-        modalKerjaAwal,
-        labaBerjalan,
-        totalEkuitas,
+        modalKerjaAwal: 0,
+        labaBerjalan: 0,
+        totalEkuitas: 0,
       },
-      totalPasiva,
-      isBalanced: Math.abs(totalAsetLancar - totalPasiva) < 5,
+      totalPasiva: 0,
+      isBalanced: true,
+      discrepancy: 0,
     },
     cashFlow: {
-      cashInCustomers,
-      cashOutSuppliers,
-      cashOutExpenses,
-      totalCashIn,
-      totalCashOut,
-      netCashFlow,
-      cashConversionRatePct,
-      items: cashFlowItems,
+      cashInCustomers: 0,
+      cashOutSuppliers: 0,
+      cashOutExpenses: 0,
+      totalCashIn: 0,
+      totalCashOut: 0,
+      netCashFlow: 0,
+      cashConversionRatePct: 0,
+      items: [],
     },
   };
 }
-

@@ -6,8 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Text } from "@/components/ui/text";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { FormField } from "@/components/taska/basics";
-import { DatePicker, SearchableSelect } from "@/components/taska/dialogs";
+import { FormField } from "@/components/akuntra/basics";
+import { DatePicker, SearchableSelect, UserSelect } from "@/components/akuntra/dialogs";
 import { useApp } from "@/store/app-store";
 import { colors } from "@/tokens";
 import { MarkdownView } from "./markdown-view";
@@ -27,11 +27,13 @@ export function CreateTaskDialog({
   existingTasks?: any[];
   onCreated?: () => void;
 }) {
-  const { data, addRow, toast } = useApp();
+  const { data, can, addRow, toast } = useApp();
+  const canSetDeadline = can("projects", "C");
   const [nama, setNama] = React.useState("");
   const [deskripsi, setDeskripsi] = React.useState("");
   const [parentTask, setParentTask] = React.useState("(Tugas Utama)");
   const [pic, setPic] = React.useState("");
+  const [assigneeId, setAssigneeId] = React.useState<string | number | undefined>(undefined);
   const [tenggat, setTenggat] = React.useState("");
   const [perluBarang, setPerluBarang] = React.useState("Tidak");
   const [editorTab, setEditorTab] = React.useState<"write" | "preview">("write");
@@ -46,6 +48,7 @@ export function CreateTaskDialog({
     setDeskripsi("");
     setParentTask("(Tugas Utama)");
     setPic("");
+    setAssigneeId(undefined);
     setTenggat("");
     setPerluBarang("Tidak");
     setEditorTab("write");
@@ -97,12 +100,13 @@ export function CreateTaskDialog({
         nama: nama.trim(),
         deskripsi: deskripsi.trim() || undefined,
         pic,
-        tenggat: tenggat || new Date().toISOString().slice(0, 10),
+        assigneeId: assigneeId ? Number(assigneeId) : undefined,
+        ...(canSetDeadline ? { tenggat: tenggat || new Date().toISOString().slice(0, 10) } : {}),
         perluBarang: perluBarang === "Ya",
         status: "TODO",
       });
 
-      toast("Tugas project berhasil ditambahkan", "success");
+      toast("Tugas proyek berhasil ditambahkan", "success");
       onOpenChange(false);
       onCreated?.();
     } catch (e: any) {
@@ -116,7 +120,7 @@ export function CreateTaskDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-3xl md:max-w-4xl lg:max-w-5xl xl:max-w-6xl w-[94vw] max-h-[92vh] flex flex-col p-6">
         <DialogHeader className="shrink-0 mb-1">
-          <DialogTitle>Tambah Tugas Project</DialogTitle>
+          <DialogTitle>Tambah Tugas Proyek</DialogTitle>
         </DialogHeader>
 
         <ScrollView className="flex-1 -mx-2 px-2" contentContainerClassName="gap-4 py-1 pb-4" showsVerticalScrollIndicator>
@@ -219,21 +223,27 @@ export function CreateTaskDialog({
           </FormField>
 
           <FormField label="PIC Tugas" required>
-            <SearchableSelect
+            <UserSelect
               value={pic}
-              onChange={setPic}
-              options={userNames}
-              placeholder="Pilih PIC tugas"
+              userId={assigneeId}
+              onChange={(user) => {
+                setPic(user?.name || user?.nama || "");
+                setAssigneeId(user?.id);
+              }}
+              placeholder="Cari & pilih PIC tugas..."
+              title="Pilih PIC Tugas"
             />
           </FormField>
 
-          <FormField label="Tenggat Waktu">
-            <DatePicker
-              value={tenggat}
-              onChange={setTenggat}
-              placeholder="Pilih tenggat waktu"
-            />
-          </FormField>
+          {canSetDeadline ? (
+            <FormField label="Tenggat Waktu">
+              <DatePicker
+                value={tenggat}
+                onChange={setTenggat}
+                placeholder="Pilih tenggat waktu"
+              />
+            </FormField>
+          ) : null}
 
           <FormField label="Perlu Pembelian Barang?">
             <SearchableSelect

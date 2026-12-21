@@ -12,6 +12,8 @@ import { configureReanimatedLogger, ReanimatedLogLevel } from "react-native-rean
 
 import { NAV_THEME } from "@/lib/theme";
 import { AppProvider, useApp } from "@/store/app-store";
+import { AppErrorBoundary } from "@/components/akuntra/error-boundary";
+import { FilePreviewHost } from "@/components/akuntra/file-preview-modal";
 
 try {
   configureReanimatedLogger({
@@ -30,7 +32,7 @@ function NavigationShell() {
 
   React.useEffect(() => {
     if (Platform.OS === "web" && typeof document !== "undefined") {
-      document.title = "Taska - Mini ERP";
+      document.title = "Akuntra - Mini ERP";
       try {
         let link = document.querySelector("link[rel*='icon']") as HTMLLinkElement | null;
         if (!link) {
@@ -39,7 +41,7 @@ function NavigationShell() {
           document.head.appendChild(link);
         }
         link.type = "image/png";
-        link.href = "/favicon.png";
+        link.href = "/favicon.png?v=2";
       } catch {}
     }
   }, []);
@@ -50,10 +52,11 @@ function NavigationShell() {
       <Stack
         screenOptions={{
           headerShown: false,
-          contentStyle: { backgroundColor: theme === "light" ? "#F8F7F4" : "#191817" },
+          contentStyle: { backgroundColor: theme === "light" ? "#F4F7F9" : "#181716" },
         }}
       />
       <PortalHost />
+      <FilePreviewHost />
     </ThemeProvider>
   );
 }
@@ -61,9 +64,11 @@ function NavigationShell() {
 export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <AppProvider>
-        <NavigationShell />
-      </AppProvider>
+      <AppErrorBoundary>
+        <AppProvider>
+          <NavigationShell />
+        </AppProvider>
+      </AppErrorBoundary>
     </GestureHandlerRootView>
   );
 }

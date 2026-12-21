@@ -1,3 +1,4 @@
+import { syncSurveyApprovalAmount } from "./survey-approval.js";
 import {
   BadRequestException,
   ForbiddenException,
@@ -41,13 +42,18 @@ export class SurveysService {
         ? {}
         : ["TEKNISI", "SE"].includes(role)
           ? { members: { some: { userId: user.id } } }
-          : { requestedById: user.id };
+          : // Sales: survey yang ia minta sendiri ATAU survey untuk lead yang ia pegang (PIC),
+            // mis. survey yang diminta Bos/Admin untuk lead miliknya.
+            { OR: [{ requestedById: user.id }, { lead: { owner_id: user.id } }] };
 
+    // Scope & pencarian sama-sama memakai OR -> digabung dengan AND agar pencarian tidak menimpa batas akses.
     const where = {
-      ...scope,
+      AND: [
+        scope,
+        ...(q.q ? [{ OR: [{ location: { contains: q.q } }, { need: { contains: q.q } }, { lead: { name: { contains: q.q } } }] }] : []),
+      ],
       ...(q.status ? { status: q.status as never } : {}),
       ...(q.leadId ? { leadId: q.leadId } : {}),
-      ...(q.q ? { OR: [{ location: { contains: q.q } }, { need: { contains: q.q } }, { lead: { name: { contains: q.q } } }] } : {}),
     };
 
     const [items, total] = await Promise.all([
@@ -103,6 +109,8 @@ export class SurveysService {
       where: { refType: "survey", refId: String(id) },
       select: { id: true, originalName: true, mimeType: true, size: true, kind: true, createdAt: true },
     });
+    // Persetujuan lama bernilai Rp 0: samakan dengan biaya / petty cash survey
+    await syncSurveyApprovalAmount(this.prisma.main, id);
     let approval = await this.approvals.getFor("PERMINTAAN_SURVEY", id);
     if (!approval && survey.status === "DIMINTA") {
       const requester = (survey as any).requester ?? { id: survey.requestedById, name: "Staf", role: "SALES" };
@@ -123,10 +131,21 @@ export class SurveysService {
     if (!["SUPER_ADMIN", "SALES", "PM", "ADMIN", "BOS", "TEKNISI", "SE"].includes(user.role)) {
       throw new ForbiddenException("Peran Anda tidak boleh membuat permintaan survey");
     }
-    const lead = dto.leadId
-      ? await this.assertLeadExists(dto.leadId)
-      : await this.prisma.main.lead.findFirst({ orderBy: { id: "desc" } });
-    if (!lead) throw new NotFoundException("Lead tidak ditemukan");
+    if (!dto.leadId) {
+      throw new BadRequestException("Lead wajib dipilih untuk membuat survey");
+    }
+    const lead = await this.assertLeadExists(dto.leadId);
+
+    // Satu lead hanya boleh punya satu survey aktif; survey ulang diminta setelah yang lama selesai / dibatalkan.
+    const active = await this.prisma.main.survey.findFirst({
+      where: { leadId: lead.id, status: { in: ["DIMINTA", "DIJADWALKAN", "BERJALAN"] } },
+      select: { id: true, status: true },
+    });
+    if (active) {
+      throw new BadRequestException(
+        `Lead ini masih punya survey aktif (#${active.id}, status ${active.status}). Tunggu sampai selesai atau dibatalkan sebelum meminta survey ulang.`,
+      );
+    }
 
     const isSales = user.role === "SALES";
     const location = dto.location || "-";
@@ -242,6 +261,8 @@ export class SurveysService {
         members: { include: { user: { select: { id: true, name: true, role: true } } } },
       },
     });
+
+    if (payload.cost !== undefined) await syncSurveyApprovalAmount(this.prisma.main, id);
 
     const anyDto = dto as Record<string, any>;
     if (anyDto.evidenceFileId) {

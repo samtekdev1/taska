@@ -10,13 +10,15 @@ export const DOC_TYPES = {
   suratJalan: "nomor.suratJalan",
   penerimaan: "nomor.penerimaan",
   invoiceOut: "nomor.pelanggan",
+  proforma: "nomor.proforma",
+  uangJalan: "nomor.uangJalan",
   invoiceIn: "nomor.supplier",
   proyek: "nomor.proyek",
 } as const;
 
 export type DocType = keyof typeof DOC_TYPES;
 
-const FORMAT_UMUM: Record<DocType, string> = {
+export const FORMAT_UMUM: Record<DocType, string> = {
   penawaran: "PNW/YYYY/MM/NNN",
   clientPO: "SO/YYYY/MM/NNN",
   permintaan: "PNJ/YYYY/MM/NNN",
@@ -24,20 +26,28 @@ const FORMAT_UMUM: Record<DocType, string> = {
   suratJalan: "SJN/YYYY/MM/NNN",
   penerimaan: "RCP/YYYY/MM/NNN",
   invoiceOut: "INV/YYYY/MM/NNN",
+  proforma: "PI/YYYY/MM/NNN",
+  uangJalan: "PC/YYYY/MM/NNN",
   invoiceIn: "RNC/YYYY/MM/NNN",
   proyek: "PRJ/YYYY/NNN",
 };
+
+const ROMAN_MONTHS = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"];
 
 function pad(n: number, width: number): string {
   return String(n).padStart(width, "0");
 }
 
-function applyFormat(format: string, year: number, month: number, seq: number): string {
+export function applyFormat(format: string, year: number, month: number, seq: number): string {
+  const romanMonth = ROMAN_MONTHS[Math.max(0, Math.min(11, month - 1))] || "I";
+  const yy = String(year).slice(-2);
   return format
-    .replace(/YYYY/g, String(year))
-    .replace(/MM/g, pad(month, 2))
-    .replace(/N{4}/g, pad(seq, 4))
-    .replace(/N{3}/g, pad(seq, 3))
+    .replace(/\{TAHUN\}|\{YYYY\}|YYYY/g, String(year))
+    .replace(/\{YY\}|\bYY\b/g, yy)
+    .replace(/\{BULAN_ROMAWI\}|\{ROMAN_MM\}|ROMAN_MM/g, romanMonth)
+    .replace(/\{BULAN\}|\{MM\}|MM/g, pad(month, 2))
+    .replace(/\{NNNN\}|\{SEQ4\}|N{4}/g, pad(seq, 4))
+    .replace(/\{NNN\}|\{SEQ3\}|\{SEQ\}|N{3}/g, pad(seq, 3))
     .replace(/##{3}/g, pad(seq, 3))
     .replace(/##/g, pad(seq, 2));
 }
@@ -52,7 +62,8 @@ export class DocumentNumberService {
   private async format(docType: DocType, year: number, month: number, seq: number): Promise<string> {
     let format = FORMAT_UMUM[docType];
     try {
-      format = await this.settings.getValue(DOC_TYPES[docType]);
+      const saved = await this.settings.getValue(DOC_TYPES[docType]);
+      if (saved && saved.trim()) format = saved.trim();
     } catch {
       /* pakai format bawaan */
     }
@@ -80,7 +91,10 @@ export class DocumentNumberService {
         case "penerimaan":
           return Boolean(await this.prisma.main.receiving.findFirst({ where: { number: candidate } }));
         case "invoiceOut":
+        case "proforma":
           return Boolean(await this.prisma.main.invoiceOut.findFirst({ where: { number: candidate } }));
+        case "uangJalan":
+          return Boolean(await this.prisma.main.cashAdvance.findFirst({ where: { number: candidate } }));
         case "invoiceIn":
           return Boolean(await this.prisma.main.invoiceIn.findFirst({ where: { number: candidate } }));
         case "proyek":

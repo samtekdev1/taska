@@ -10,6 +10,8 @@ export type QuotationItem = {
   price?: number;
   kind?: "GOODS" | "SERVICE";
   productId?: number;
+  warehouseId?: number;
+  warehouseName?: string;
   sku?: string;
   hasSerial?: boolean;
   serialUnitIds?: number[];
@@ -17,4 +19,8 @@ export type QuotationItem = {
   outOfStockAutoSwap?: boolean;
   pphMode?: PphMode;
   tipePph?: string;
+  /** Diskon baris dalam Rupiah (untuk seluruh qty). */
+  diskon?: number;
+  /** Diskon baris dalam persen; bila diisi, `diskon` dihitung ulang dari harga terbaru. */
+  diskonPct?: number;
 };

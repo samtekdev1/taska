@@ -20,10 +20,10 @@ import { Text } from "@/components/ui/text";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Panel } from "@/components/taska/basics";
-import { StatusBadge } from "@/components/taska/status-badge";
-import { DatePicker, SearchableSelect } from "@/components/taska/dialogs";
-import { FileUploader, type FileUploaderHandle } from "@/components/taska/file-uploader";
+import { Panel } from "@/components/akuntra/basics";
+import { StatusBadge } from "@/components/akuntra/status-badge";
+import { DatePicker, SearchableSelect, UserSelect } from "@/components/akuntra/dialogs";
+import { FileUploader, type FileUploaderHandle } from "@/components/akuntra/file-uploader";
 import { useApp } from "@/store/app-store";
 import { api, downloadDocumentationPdf } from "@/services/api";
 import { colors } from "@/tokens";
@@ -45,7 +45,8 @@ type ActionItem = {
 
 export function VisitExtras({ row, onRefresh }: { row: Row; onRefresh?: () => void }) {
   const router = useRouter();
-  const { data, user, toast, patchRow, setStatus, refreshModule } = useApp();
+  const { data, user, toast, patchRow, setStatus, refreshModule, companyProfile, isPackageEnabled } = useApp();
+  const visitRows = data["visit-reports"];
 
   const [pdfBusy, setPdfBusy] = React.useState(false);
   const [actions, setActions] = React.useState<ActionItem[]>(() =>
@@ -72,7 +73,7 @@ export function VisitExtras({ row, onRefresh }: { row: Row; onRefresh?: () => vo
 
   // Header & Logo customization dialog
   const [headerDialogOpen, setHeaderDialogOpen] = React.useState(false);
-  const [companyHeader, setCompanyHeader] = React.useState(row.companyHeader || "");
+  const [companyHeader, setCompanyHeader] = React.useState(row.companyHeader || companyProfile.name || "");
   const logoUploaderRef = React.useRef<FileUploaderHandle | null>(null);
 
   const reloadVisit = React.useCallback(async () => {
@@ -96,7 +97,7 @@ export function VisitExtras({ row, onRefresh }: { row: Row; onRefresh?: () => vo
     return () => {
       active = false;
     };
-  }, [row.id]);
+  }, [row.id, visitRows]);
 
   // Expenses for this Visit
   const visitExpenses = React.useMemo(() => {
@@ -258,13 +259,13 @@ export function VisitExtras({ row, onRefresh }: { row: Row; onRefresh?: () => vo
         title="Alur & Status Aktivitas Kunjungan"
         subtitle={`Nomor: ${row.nomor} · PIC: ${row.pemilik || user?.name}`}
       >
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <View className="flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 w-full">
+          <View className="flex-row items-center gap-2.5">
             <Text style={{ fontSize: 13, color: colors.mutedForeground }}>Status Saat Ini:</Text>
             <StatusBadge status={row.status || "Planned"} />
           </View>
 
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          <View className="flex-row flex-wrap items-center gap-2 w-full sm:w-auto max-w-full">
             {row.status !== "Completed" && (
               <Button
                 variant="outline"
@@ -500,6 +501,7 @@ export function VisitExtras({ row, onRefresh }: { row: Row; onRefresh?: () => vo
       />
 
       {/* ─── Biaya & Pengeluaran Kunjungan (Reimbursement) ─── */}
+      {isPackageEnabled("finance") ? (
       <Panel
         title="Biaya & Pengeluaran Kunjungan"
         subtitle="Pencatatan dana perusahaan serta klaim reimbursement dana talangan pribadi karyawan"
@@ -585,12 +587,14 @@ export function VisitExtras({ row, onRefresh }: { row: Row; onRefresh?: () => vo
           )}
         </View>
       </Panel>
+      ) : null}
 
-      {/* ─── Galeri Dokumentasi Foto ─── */}
+      {/* ─── Galeri Dokumentasi Foto & Dokumen PDF ─── */}
       <DocumentationPhotosPanel
         kind="visit"
         entityId={Number(row.id)}
-        title="Dokumentasi Foto Kunjungan & Meeting"
+        title="Dokumentasi Foto & Bukti PDF Kunjungan"
+        subtitle="Upload multiple foto meeting / kunjungan lapangan dan dokumen PDF berita acara / surat tugas kunjungan"
       />
 
       {/* ─── MoM Edit Dialog ─── */}
@@ -714,11 +718,11 @@ export function VisitExtras({ row, onRefresh }: { row: Row; onRefresh?: () => vo
 
             <View style={{ gap: 4 }}>
               <Text style={{ fontSize: 12, fontWeight: "600" }}>Penanggung Jawab (Assignee)</Text>
-              <SearchableSelect
+              <UserSelect
                 value={newActionAssignee}
-                onChange={setNewActionAssignee}
-                options={userOptions}
-                placeholder="Pilih staf penanggung jawab"
+                onChange={(u) => setNewActionAssignee(u?.name || u?.nama || "")}
+                placeholder="Pilih staf penanggung jawab..."
+                title="Pilih Penanggung Jawab Tindak Lanjut"
               />
             </View>
 

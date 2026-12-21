@@ -2,7 +2,7 @@ import * as React from "react";
 import { View } from "react-native";
 import { Trash2 } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/taska/dialogs";
+import { ConfirmDialog } from "@/components/akuntra/dialogs";
 import { useApp } from "@/store/app-store";
 import { colors } from "@/tokens";
 import type { MasterKey, DeleteTarget } from "@/modules/master-data/types";
@@ -13,13 +13,16 @@ import { MasterKategoriBarangView } from "@/modules/master-data/components/maste
 import { MasterGudangView } from "@/modules/master-data/components/master-gudang-view";
 import { MasterSumberLeadView } from "@/modules/master-data/components/master-sumber-lead-view";
 import { MasterAlasanLostView } from "@/modules/master-data/components/master-alasan-lost-view";
+import { MasterJenisTransaksiView } from "@/modules/master-data/components/master-jenis-transaksi-view";
 import { MasterJenisKunjunganView } from "@/modules/master-data/components/master-jenis-kunjungan-view";
 import { MasterKategoriPengeluaranView } from "@/modules/master-data/components/master-kategori-pengeluaran-view";
 import { MasterCostCenterView } from "@/modules/master-data/components/master-cost-center-view";
 import { MasterPengaturanSistemView } from "@/modules/master-data/components/master-pengaturan-sistem-view";
+import { MasterKategoriAsetView } from "@/modules/master-data/components/master-kategori-aset-view";
+import { MasterLokasiAsetView } from "@/modules/master-data/components/master-lokasi-aset-view";
 
 export default function MasterDataScreen() {
-  const { data, user, addRow, patchRow, deleteRow, toast, reload, refreshModule } = useApp();
+  const { data, user, can, addRow, patchRow, deleteRow, toast, reload, refreshModule, isPackageEnabled } = useApp();
   const [selectedCategory, setSelectedCategory] = React.useState<MasterKey | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<DeleteTarget | null>(null);
   const [importOpen, setImportOpen] = React.useState(false);
@@ -29,47 +32,55 @@ export default function MasterDataScreen() {
     if (!hasFetchedRef.current) {
       hasFetchedRef.current = true;
       if (refreshModule) {
-        void Promise.all([
-          refreshModule("productCategories"),
-          refreshModule("products"),
-          refreshModule("suppliers"),
-          refreshModule("warehouses"),
-          refreshModule("leadSources"),
-          refreshModule("lostReasons"),
-          refreshModule("expenseCategories"),
-          refreshModule("costCenters"),
-          refreshModule("customers"),
-        ]);
+        const toRefresh: string[] = ["suppliers", "customers"];
+        if (isPackageEnabled("supply_chain")) toRefresh.push("productCategories", "products", "warehouses");
+        if (isPackageEnabled("crm")) toRefresh.push("leadSources", "dealTypes", "lostReasons");
+        if (isPackageEnabled("finance")) toRefresh.push("expenseCategories", "costCenters");
+        void Promise.all(toRefresh.map((m) => refreshModule(m)));
       }
     }
-  }, [refreshModule]);
+  }, [refreshModule, isPackageEnabled]);
 
-  const isSuper = user?.role === "super_admin";
-  const canAddKategori = isSuper || user?.role === "gudang" || user?.role === "bos" || user?.role === "admin" || user?.role === "procurement";
-  const canAddBarang = isSuper || user?.role === "gudang" || user?.role === "bos" || user?.role === "admin" || user?.role === "procurement";
-  const canAddGudang = isSuper || user?.role === "procurement" || user?.role === "bos" || user?.role === "admin";
-  const canAddLeadSource = isSuper || user?.role === "sales" || user?.role === "bos" || user?.role === "admin";
-  const canAddLostReason = isSuper || user?.role === "sales" || user?.role === "bos" || user?.role === "admin";
-  const canAddExpenseCat = isSuper || user?.role === "finance" || user?.role === "bos" || user?.role === "admin";
-  const canAddCostCenter = isSuper || user?.role === "finance" || user?.role === "bos" || user?.role === "admin";
+  const canAddKategori = can("products", "C");
+  const canAddBarang = can("products", "C");
+  const canAddGudang = can("warehouses", "C");
+  const canAddLeadSource = can("leads", "C");
+  const canAddLostReason = can("leads", "C");
+  const canAddExpenseCat = can("accounting", "C");
+  const canAddCostCenter = can("accounting", "C");
 
   function deleteActions(module: string, singular: string, canDelete: boolean) {
     if (!canDelete) return undefined;
-    const render = (row: any) => (
-      <Button
-        variant="ghost"
-        size="icon"
-        className="size-8 rounded-lg hover:bg-danger/10"
-        onPress={() => setDeleteTarget({
-          module,
-          id: String(row.id),
-          label: String(row.nama ?? row.name ?? row.sku ?? row.nomor ?? row.id),
-          singular,
-        })}
-      >
-        <Trash2 size={15} color={colors.danger} />
-      </Button>
-    );
+    const render = (row: any) => {
+      const isProduct = module === "products";
+      const stock = Number(row.stokNum ?? row.stock ?? 0);
+      const hasStock = isProduct && stock > 0;
+
+      return (
+        <Button
+          variant="ghost"
+          size="icon"
+          className={`size-8 rounded-lg ${hasStock ? "opacity-35" : "hover:bg-danger/10"}`}
+          onPress={() => {
+            if (hasStock) {
+              toast(
+                `Barang "${row.nama ?? row.name ?? row.sku}" masih memiliki stok fisik (${stock} ${row.satuan || "unit"}). Hanya barang dengan stok 0 yang dapat dihapus.`,
+                "warning",
+              );
+              return;
+            }
+            setDeleteTarget({
+              module,
+              id: String(row.id),
+              label: String(row.nama ?? row.name ?? row.sku ?? row.nomor ?? row.id),
+              singular,
+            });
+          }}
+        >
+          <Trash2 size={15} color={hasStock ? colors.muted : colors.danger} />
+        </Button>
+      );
+    };
     render.displayName = `Delete${module}`;
     return render;
   }
@@ -132,6 +143,7 @@ export default function MasterDataScreen() {
           user={user}
           onBack={() => setSelectedCategory(null)}
           addRow={addRow}
+          patchRow={(module, id, payload) => patchRow(module, String(id), payload)}
           toast={toast}
           renderActions={deleteActions("warehouses", "gudang", canAddGudang)}
         />
@@ -144,7 +156,7 @@ export default function MasterDataScreen() {
           onBack={() => setSelectedCategory(null)}
           addRow={addRow}
           toast={toast}
-          renderActions={deleteActions("leadSources", "sumber lead", canAddLeadSource)}
+          renderActions={deleteActions("leadSources", "sumber prospek", canAddLeadSource)}
         />
       )}
 
@@ -156,6 +168,17 @@ export default function MasterDataScreen() {
           addRow={addRow}
           toast={toast}
           renderActions={deleteActions("lostReasons", "alasan Lost", canAddLostReason)}
+        />
+      )}
+
+      {selectedCategory === "jenis-transaksi" && (
+        <MasterJenisTransaksiView
+          data={data}
+          user={user}
+          onBack={() => setSelectedCategory(null)}
+          addRow={addRow}
+          toast={toast}
+          renderActions={deleteActions("dealTypes", "jenis transaksi", canAddLeadSource)}
         />
       )}
 
@@ -189,6 +212,22 @@ export default function MasterDataScreen() {
           addRow={addRow}
           toast={toast}
           renderActions={deleteActions("costCenters", "cost center", canAddCostCenter)}
+        />
+      )}
+
+      {selectedCategory === "kategori-aset" && (
+        <MasterKategoriAsetView
+          user={user}
+          onBack={() => setSelectedCategory(null)}
+          toast={toast}
+        />
+      )}
+
+      {selectedCategory === "lokasi-aset" && (
+        <MasterLokasiAsetView
+          user={user}
+          onBack={() => setSelectedCategory(null)}
+          toast={toast}
         />
       )}
 

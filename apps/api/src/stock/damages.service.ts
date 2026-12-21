@@ -3,6 +3,9 @@ import { PrismaService } from "../prisma/prisma.service.js";
 import { StockService } from "./stock.service.js";
 import { SerialsService } from "./serials.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
+import { PostingService } from "../accounting/posting.service.js";
+import { MappingService } from "../accounting/mapping.service.js";
+import { PostingRules } from "../accounting/posting.rules.js";
 import type { RequestUser } from "../common/decorators/current-user.decorator.js";
 import type { DamageCreateDto, DamageListQuery, DamageReplaceDto } from "./dto.js";
 
@@ -13,6 +16,8 @@ export class DamagesService {
     private readonly stock: StockService,
     private readonly serials: SerialsService,
     private readonly notifications: NotificationsService,
+    private readonly postingService: PostingService,
+    private readonly mappingService: MappingService,
   ) {}
 
   async list(q: DamageListQuery) {
@@ -34,6 +39,7 @@ export class DamagesService {
               replacedBy: { select: { id: true, sn: true, status: true } },
             },
           },
+          supplierPo: { select: { id: true, number: true } },
           reporter: { select: { name: true } },
         },
         orderBy: [{ date: "desc" }, { id: "desc" }],
@@ -42,6 +48,36 @@ export class DamagesService {
       }),
     ]);
     return { items: rows, total, page: q.page, limit: q.limit };
+  }
+
+  /**
+   * Aplikasi versi lama mengirim jenis laporan, nomor PO, SN, dan SN pengganti sebagai tag di deskripsi.
+   * Tag dibaca sekali di sini lalu disimpan ke kolomnya; deskripsi yang tersimpan bersih dari tag.
+   */
+  private async parseLegacyTags(description: string | undefined) {
+    const s = String(description ?? "");
+    const category = /\[RETUR-PEMBELIAN\]/i.test(s)
+      ? ("RETUR_PEMBELIAN" as const)
+      : /\[RETUR-PENJUALAN\]/i.test(s)
+        ? ("RETUR_PENJUALAN" as const)
+        : undefined;
+    const poNumber = s.match(/\[PO:\s*([^\]]+)\]/i)?.[1]?.trim();
+    const sn = s.match(/\[SN:\s*([^\]]+)\]/i)?.[1]?.trim();
+    let supplierPoId: number | undefined;
+    if (poNumber) {
+      const variants = [poNumber, poNumber.replace(/^PO\//i, "POD/"), poNumber.replace(/^PO\//i, "PO-S/")];
+      const po = await this.prisma.main.supplierPO.findFirst({ where: { number: { in: variants } }, select: { id: true } });
+      supplierPoId = po?.id;
+    }
+    const clean =
+      s
+        .replace(/\[(RETUR-PENJUALAN|RETUR-PEMBELIAN|DIGANTI:[^\]]*)\]/gi, "")
+        // Tag PO dibuang hanya bila PO-nya ketemu (tersimpan di supplierPoId); kalau tidak, teksnya dibiarkan.
+        .replace(/\[PO:[^\]]*\]/gi, (m) => (supplierPoId ? "" : m))
+        .replace(/\[SN:[^\]]*\]/gi, "")
+        .replace(/\s{2,}/g, " ")
+        .trim() || "-";
+    return { category, supplierPoId, sn, description: clean };
   }
 
   async create(dto: DamageCreateDto, user: RequestUser) {
@@ -53,19 +89,18 @@ export class DamagesService {
     if (dto.serialUnitId) {
       serial = await this.prisma.main.serialUnit.findUnique({ where: { id: dto.serialUnitId } });
       if (!serial) throw new NotFoundException("Serial number tidak ditemukan");
-    } else if (dto.description) {
-      const snMatch = dto.description.match(/\[SN:\s*([^\]]+)\]/i);
-      if (snMatch?.[1]) {
-        serial = await this.prisma.main.serialUnit.findUnique({
-          where: { sn: snMatch[1].trim() },
-        });
-      }
+    }
+    const legacy = await this.parseLegacyTags(dto.description);
+    if (!serial && legacy.sn) {
+      serial = await this.prisma.main.serialUnit.findUnique({ where: { sn: legacy.sn } });
     }
 
     const type = dto.type ?? "RUSAK";
-    const description = dto.description || "-";
-    const isReturPenjualan = description.includes("[RETUR-PENJUALAN]");
-    const isReturPembelian = description.includes("[RETUR-PEMBELIAN]");
+    const description = legacy.description;
+    const category = dto.category ?? legacy.category ?? "KERUSAKAN";
+    const supplierPoId = dto.supplierPoId ?? legacy.supplierPoId ?? null;
+    const isReturPenjualan = category === "RETUR_PENJUALAN";
+    const isReturPembelian = category === "RETUR_PEMBELIAN";
     const qty = dto.qty ?? 1;
 
     // Cek apakah SN sebelumnya berada di gudang (stok aktif) sehingga harus dikurangi dari stockBalance
@@ -84,6 +119,8 @@ export class DamagesService {
           productId: product.id,
           serialUnitId: serial?.id ?? dto.serialUnitId ?? null,
           type,
+          category,
+          supplierPoId,
           qty,
           description,
           status: dto.status ?? "DILAPORKAN",
@@ -121,10 +158,14 @@ export class DamagesService {
       return row;
     });
 
-    // Mutasi saldo stok aktif (stockBalance + stockMovement):
-    // - Laporan Kerusakan di Gudang / Retur Pembelian -> mengurangi stok bagus yang tersedia (-qty)
+    // Guard Stok Negatif (Poin 4 & 5 E7): Cegah laporan barang rusak jika stok fisik kosong
     if (wh?.id && shouldDeductActiveStock) {
       const currentBal = await this.stock.balanceOf(product.id, wh.id);
+      if (currentBal < qty) {
+        throw new BadRequestException(
+          `Stok fisik "${product.name}" di gudang tidak mencukupi (Tersedia: ${currentBal}, Dilaporkan Rusak: ${qty}). Laporan kerusakan ditolak untuk mencegah stok minus.`,
+        );
+      }
       const deductQty = Math.min(currentBal, qty);
       if (deductQty > 0) {
         await this.stock.applyMovement({
@@ -138,6 +179,34 @@ export class DamagesService {
           reason: `${isReturPembelian ? "Retur Pembelian" : "Laporan Barang Rusak"}${serial?.sn ? ` (SN: ${serial.sn})` : ""}: ${description}`,
           createdById: user.id,
         }).catch(() => {});
+
+        // Posting Akuntansi: Kerusakan Barang (Stock Damage) -> Dr 5105 Cr 1200
+        if (!isReturPembelian) {
+          try {
+            const avg = Number(product.avgCost || product.purchasePrice || 0);
+            const totalCost = deductQty * avg;
+            if (totalCost > 0) {
+              const mappings = await this.mappingService.getAll();
+              const dLines = PostingRules.buildDamageLines(
+                { id: created.id, number: `DAM-${created.id}`, costTotal: totalCost },
+                mappings,
+              );
+              await this.postingService.post({
+                sourceType: "DamageReport",
+                sourceId: created.id,
+                event: "damaged",
+                source: "DAMAGE",
+                date: dto.date ? new Date(dto.date) : new Date(),
+                memo: `Beban Kerusakan Barang #${created.id} (${product.name})`,
+                refNo: `DAM-${String(created.id).padStart(3, "0")}`,
+                createdById: user.id,
+                lines: dLines,
+              });
+            }
+          } catch (err) {
+            console.error("Posting damage error:", err);
+          }
+        }
       }
     } else if (wh?.id && isReturPenjualan) {
       // Retur dari customer dicatat di riwayat mutasi tanpa menambah stok bagus sebelum diganti/diperbaiki
@@ -214,9 +283,7 @@ export class DamagesService {
         where: { id: row.id },
         data: {
           status: "SELESAI",
-          description: row.description.includes("[DIGANTI:")
-            ? row.description
-            : `${row.description} [DIGANTI: ${newUnit.sn}]`,
+          replacementNote: row.replacementNote ?? newUnit.sn,
         },
         include: {
           product: { select: { id: true, name: true, sku: true, unit: true, hasSerial: true } },
@@ -269,7 +336,7 @@ export class DamagesService {
         where: { id: row.id },
         data: {
           status: "SELESAI",
-          description: `${row.description} [DIGANTI: ${cleanNewSn}]`,
+          replacementNote: cleanNewSn,
         },
         include: {
           product: { select: { id: true, name: true, sku: true, unit: true, hasSerial: true } },
@@ -322,7 +389,7 @@ export class DamagesService {
       where: { id: row.id },
       data: {
         status: "SELESAI",
-        description: `${row.description} [DIGANTI: ${replaceQty} ${row.product?.unit ?? "unit"}]`,
+        replacementNote: `${replaceQty} ${row.product?.unit ?? "unit"}`,
       },
       include: {
         product: { select: { id: true, name: true, sku: true, unit: true, hasSerial: true } },
@@ -365,6 +432,7 @@ export class DamagesService {
             replacedBy: { select: { id: true, sn: true, status: true } },
           },
         },
+        supplierPo: { select: { id: true, number: true } },
         reporter: { select: { id: true, name: true } },
       },
     });
@@ -381,6 +449,7 @@ export class DamagesService {
   async update(id: number, dto: DamageCreateDto) {
     const row = await this.prisma.main.damageReport.findUnique({ where: { id } });
     if (!row) throw new NotFoundException("Laporan tidak ditemukan");
+    const legacy = dto.description !== undefined ? await this.parseLegacyTags(dto.description) : null;
     const updated = await this.prisma.main.damageReport.update({
       where: { id },
       data: {
@@ -389,7 +458,11 @@ export class DamagesService {
         ...(dto.serialUnitId !== undefined ? { serialUnitId: dto.serialUnitId } : {}),
         ...(dto.type ? { type: dto.type } : {}),
         ...(dto.qty !== undefined ? { qty: dto.qty } : {}),
-        ...(dto.description !== undefined ? { description: dto.description } : {}),
+        ...(legacy ? { description: legacy.description } : {}),
+        ...(dto.category ?? legacy?.category ? { category: dto.category ?? legacy!.category } : {}),
+        ...(dto.supplierPoId !== undefined || legacy?.supplierPoId
+          ? { supplierPoId: dto.supplierPoId ?? legacy?.supplierPoId ?? null }
+          : {}),
         ...(dto.status ? { status: dto.status } : {}),
         ...(dto.fileId !== undefined ? { fileId: dto.fileId } : {}),
       },

@@ -1,15 +1,24 @@
 import * as React from "react";
 import { Pressable, View } from "react-native";
 import { useRouter } from "expo-router";
-import { ExternalLink, Pencil, Trash2 } from "lucide-react-native";
+import { ExternalLink, MessageSquare, Pencil, Send, Trash2 } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Text } from "@/components/ui/text";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { FormField, Panel, Timeline } from "@/components/taska/basics";
-import { StatusBadge } from "@/components/taska/status-badge";
-import { ConfirmDialog, DatePicker, MultiSelect, SearchableSelect, QuickAddCustomerDialog, QuickAddSupplierDialog } from "@/components/taska/dialogs";
+import { FormField, Panel, Timeline } from "@/components/akuntra/basics";
+import { StatusBadge } from "@/components/akuntra/status-badge";
+import { ConfirmDialog, DatePicker, MultiSelect, SearchableSelect, QuickAddCustomerDialog, QuickAddSupplierDialog, SupplierSelect, TimePicker } from "@/components/akuntra/dialogs";
+import {
+  CustomerSelect,
+  LeadSelect,
+  ProjectSelect,
+  InvoiceSelect,
+  UserSelect,
+  UserMultiSelect,
+} from "@/components/akuntra/document-select";
+import { hasUserPermission } from "@/constants/modules";
 import { useApp } from "@/store/app-store";
 import { api } from "@/services/api";
 import { tanggal } from "@/lib/format";
@@ -26,13 +35,32 @@ type Person = { id: number; name: string };
 
 function usePeople(): Person[] {
   const { data } = useApp();
-  return React.useMemo(
-    () =>
-      (data.users ?? [])
-        .map((u: any) => ({ id: Number(u.id), name: String(u.name || u.nama || "") }))
-        .filter((u: Person) => u.name && Number.isFinite(u.id)),
-    [data.users],
-  );
+  const [fetchedUsers, setFetchedUsers] = React.useState<Person[]>([]);
+
+  React.useEffect(() => {
+    let active = true;
+    if (!data.users || data.users.length === 0) {
+      api<any>("GET", "/users/options")
+        .then((res) => {
+          if (!active) return;
+          const items = Array.isArray(res) ? res : res?.items ?? [];
+          setFetchedUsers(
+            items
+              .map((u: any) => ({ id: Number(u.id), name: String(u.name || u.nama || "") }))
+              .filter((u: Person) => u.name && Number.isFinite(u.id))
+          );
+        })
+        .catch(() => {});
+    }
+    return () => { active = false; };
+  }, [data.users]);
+
+  return React.useMemo(() => {
+    const list = (data.users ?? [])
+      .map((u: any) => ({ id: Number(u.id), name: String(u.name || u.nama || "") }))
+      .filter((u: Person) => u.name && Number.isFinite(u.id));
+    return list.length > 0 ? list : fetchedUsers;
+  }, [data.users, fetchedUsers]);
 }
 
 const byLabel = <T extends string>(map: Record<T, string>, label?: string) =>
@@ -64,6 +92,7 @@ export function EventFormDialog({
   const [endTime, setEndTime] = React.useState("10:00");
   const [allDay, setAllDay] = React.useState(false);
   const [assignee, setAssignee] = React.useState("");
+  const [assigneeId, setAssigneeId] = React.useState<number | null>(null);
   const [attendees, setAttendees] = React.useState<string[]>([]);
   const [priority, setPriority] = React.useState("MEDIUM");
   const [status, setStatus] = React.useState("NOT_STARTED");
@@ -74,34 +103,58 @@ export function EventFormDialog({
   const [remindOnCreate, setRemindOnCreate] = React.useState(true);
   const [description, setDescription] = React.useState("");
   const [completionNote, setCompletionNote] = React.useState("");
+  const [location, setLocation] = React.useState("");
+  const [companyName, setCompanyName] = React.useState("");
+  const [contactPerson, setContactPerson] = React.useState("");
+  const [notifyWhatsapp, setNotifyWhatsapp] = React.useState(false);
+  const [whatsappTargetType, setWhatsappTargetType] = React.useState<"GROUP" | "PERSONAL" | "BOTH">("GROUP");
+  const [whatsappGroupJid, setWhatsappGroupJid] = React.useState("");
+  const [whatsappPhone, setWhatsappPhone] = React.useState("");
+  const [waGroups, setWaGroups] = React.useState<{ id: string; subject: string }[]>([]);
+  const [waDefaultGroupCount, setWaDefaultGroupCount] = React.useState(0);
   const [occurrenceMode, setOccurrenceMode] = React.useState<"single" | "series">("series");
   const [customerLabel, setCustomerLabel] = React.useState("");
+  const [customerId, setCustomerId] = React.useState<number | null>(null);
   const [projectLabel, setProjectLabel] = React.useState("");
+  const [projectId, setProjectId] = React.useState<number | null>(null);
   const [leadLabel, setLeadLabel] = React.useState("");
+  const [leadId, setLeadId] = React.useState<number | null>(null);
   const [invoiceLabel, setInvoiceLabel] = React.useState("");
+  const [invoiceId, setInvoiceId] = React.useState<number | null>(null);
   const [supplierLabel, setSupplierLabel] = React.useState("");
+  const [supplierId, setSupplierId] = React.useState<number | null>(null);
   const [quickCustomerOpen, setQuickCustomerOpen] = React.useState(false);
   const [quickSupplierOpen, setQuickSupplierOpen] = React.useState(false);
 
+  const userRole = String(user?.role || "").toLowerCase().replace(/[\s-]/g, "_");
+  const isSuperOrAdmin = ["super_admin", "admin", "bos"].includes(userRole);
+
+  const canAccessCustomer = isSuperOrAdmin || hasUserPermission(user, "customers", "L");
+  const canAccessProject = isSuperOrAdmin || hasUserPermission(user, "projects", "L");
+  const canAccessLead = isSuperOrAdmin || hasUserPermission(user, "leads", "L");
+  const canAccessInvoice = isSuperOrAdmin || hasUserPermission(user, "invoices", "L");
+  const canAccessSupplier = isSuperOrAdmin || hasUserPermission(user, "suppliers", "L");
+  const hasAnyDocAccess = canAccessCustomer || canAccessProject || canAccessLead || canAccessInvoice || canAccessSupplier;
+
   const customerMap = React.useMemo(
-    () => (data.customers ?? []).map((c: any) => ({ id: Number(c.id), label: String(c.company || c.name || "") })).filter((x: any) => x.label && Number.isFinite(x.id)),
-    [data.customers],
+    () => canAccessCustomer ? (data.customers ?? []).map((c: any) => ({ id: Number(c.id), label: String(c.company || c.nama || c.name || "") })).filter((x: any) => x.label && Number.isFinite(x.id)) : [],
+    [data.customers, canAccessCustomer],
   );
   const projectMap = React.useMemo(
-    () => (data.projects ?? []).map((p: any) => ({ id: Number(p.id), label: `${p.code || `#${p.id}`} - ${p.name || p.nama || ""}` })).filter((x: any) => x.label && Number.isFinite(x.id)),
-    [data.projects],
+    () => canAccessProject ? (data.projects ?? []).map((p: any) => ({ id: Number(p.id), label: `${p.code || `#${p.id}`} - ${p.name || p.nama || ""}` })).filter((x: any) => x.label && Number.isFinite(x.id)) : [],
+    [data.projects, canAccessProject],
   );
   const leadMap = React.useMemo(
-    () => (data.leads ?? []).map((l: any) => ({ id: Number(l.id), label: `${l.company || ""} (${l.pic || l.name || "-"})` })).filter((x: any) => x.label && Number.isFinite(x.id)),
-    [data.leads],
+    () => canAccessLead ? (data.leads ?? []).map((l: any) => ({ id: Number(l.id), label: `${l.company || l.customer || l.nama || ""} (${l.pic || l.name || "-"})` })).filter((x: any) => x.label && Number.isFinite(x.id)) : [],
+    [data.leads, canAccessLead],
   );
   const invoiceMap = React.useMemo(
-    () => (data.invoices ?? []).map((iv: any) => ({ id: Number(iv.id), label: `${iv.number || iv.no || `#${iv.id}`} - ${iv.customer || ""}` })).filter((x: any) => x.label && Number.isFinite(x.id)),
-    [data.invoices],
+    () => canAccessInvoice ? (data.invoices ?? []).map((iv: any) => ({ id: Number(iv.id), label: `${iv.number || iv.nomor || iv.no || `#${iv.id}`} - ${iv.customer || ""}` })).filter((x: any) => x.label && Number.isFinite(x.id)) : [],
+    [data.invoices, canAccessInvoice],
   );
   const supplierMap = React.useMemo(
-    () => (data.suppliers ?? []).map((s: any) => ({ id: Number(s.id), label: String(s.name || s.nama || "") })).filter((x: any) => x.label && Number.isFinite(x.id)),
-    [data.suppliers],
+    () => canAccessSupplier ? (data.suppliers ?? []).map((s: any) => ({ id: Number(s.id), label: String(s.name || s.nama || "") })).filter((x: any) => x.label && Number.isFinite(x.id)) : [],
+    [data.suppliers, canAccessSupplier],
   );
 
   const [prevFormKey, setPrevFormKey] = React.useState<string | null>(null);
@@ -122,6 +175,7 @@ export function EventFormDialog({
         setEndTime("10:00");
         setAllDay(false);
         setAssignee(user?.name ?? "");
+        setAssigneeId(user?.id ? Number(user.id) : null);
         setAttendees([]);
         setPriority("MEDIUM");
         setStatus("NOT_STARTED");
@@ -132,15 +186,39 @@ export function EventFormDialog({
         setRemindOnCreate(true);
         setDescription("");
         setCompletionNote("");
+        setLocation("");
+        setCompanyName("");
+        setContactPerson("");
+        setNotifyWhatsapp(false);
+        setWhatsappTargetType("GROUP");
+        setWhatsappGroupJid("");
+        setWhatsappPhone((user as any)?.phone ?? "");
         setOccurrenceMode("series");
         setCustomerLabel("");
+        setCustomerId(null);
         setProjectLabel("");
+        setProjectId(null);
         setLeadLabel("");
+        setLeadId(null);
         setInvoiceLabel("");
+        setInvoiceId(null);
         setSupplierLabel("");
+        setSupplierId(null);
       }
     }
   }
+
+  const lookupRef = React.useRef({
+    customerMap,
+    projectMap,
+    leadMap,
+    invoiceMap,
+    supplierMap,
+    toast,
+  });
+  React.useEffect(() => {
+    lookupRef.current = { customerMap, projectMap, leadMap, invoiceMap, supplierMap, toast };
+  });
 
   React.useEffect(() => {
     if (!open || !eventId) return;
@@ -148,10 +226,19 @@ export function EventFormDialog({
     api<any>("GET", `/calendar/events/${eventId}`)
       .then((e) => {
         if (!active) return;
+        const {
+          customerMap: cMap,
+          projectMap: pMap,
+          leadMap: lMap,
+          invoiceMap: iMap,
+          supplierMap: sMap,
+        } = lookupRef.current;
         setTitle(e.title ?? ""); setCategory(e.category ?? "MEETING");
         setStartDate(occurrenceDate || wibKey(e.startDate)); setStartTime(wibTime(e.startDate));
         setEndDate(e.endDate ? wibKey(e.endDate) : ""); setEndTime(e.endDate ? wibTime(e.endDate) : "10:00");
-        setAllDay(!!e.isAllDay); setAssignee(e.assignee?.name ?? "");
+        setAllDay(!!e.isAllDay);
+        setAssignee(e.assignee?.name ?? "");
+        setAssigneeId(e.assigneeId ? Number(e.assigneeId) : (e.assignee?.id ? Number(e.assignee.id) : null));
         setAttendees((e.attendees ?? []).map((a: any) => a.user?.name).filter(Boolean));
         setPriority(e.priority ?? "MEDIUM"); setStatus(e.status ?? "NOT_STARTED");
         setRecurrence(e.recurrence ?? "NONE"); setUntil(e.recurrenceUntil ? wibKey(e.recurrenceUntil) : "");
@@ -165,14 +252,28 @@ export function EventFormDialog({
         }
         setDescription(e.description ?? "");
         setCompletionNote(e.completionNote ?? "");
-        setCustomerLabel(customerMap.find((x) => x.id === e.customerId)?.label ?? "");
-        setProjectLabel(projectMap.find((x) => x.id === e.projectId)?.label ?? "");
-        setLeadLabel(leadMap.find((x) => x.id === e.leadId)?.label ?? "");
-        setInvoiceLabel(invoiceMap.find((x) => x.id === e.invoiceId)?.label ?? "");
-        setSupplierLabel(supplierMap.find((x) => x.id === e.supplierId)?.label ?? "");
+        setLocation(e.location ?? "");
+        setCompanyName(e.companyName ?? "");
+        setContactPerson(e.contactPerson ?? "");
+        setNotifyWhatsapp(!!e.notifyWhatsapp);
+        setWhatsappTargetType(
+          e.whatsappTargetType === "PERSONAL" || e.whatsappTargetType === "BOTH" ? e.whatsappTargetType : "GROUP",
+        );
+        setWhatsappGroupJid(e.whatsappGroupJid ?? "");
+        setWhatsappPhone(e.whatsappPhone ?? "");
+        setCustomerLabel(cMap.find((x) => x.id === e.customerId)?.label ?? (e.customer?.company || e.customer?.nama || e.customer?.name || ""));
+        setCustomerId(e.customerId ? Number(e.customerId) : null);
+        setProjectLabel(pMap.find((x) => x.id === e.projectId)?.label ?? (e.project?.name ? `${e.project.code || ""} - ${e.project.name}` : ""));
+        setProjectId(e.projectId ? Number(e.projectId) : null);
+        setLeadLabel(lMap.find((x) => x.id === e.leadId)?.label ?? (e.lead?.company || e.lead?.nama || ""));
+        setLeadId(e.leadId ? Number(e.leadId) : null);
+        setInvoiceLabel(iMap.find((x) => x.id === e.invoiceId)?.label ?? (e.invoice?.number || ""));
+        setInvoiceId(e.invoiceId ? Number(e.invoiceId) : null);
+        setSupplierLabel(sMap.find((x) => x.id === e.supplierId)?.label ?? (e.supplier?.name || e.supplier?.nama || ""));
+        setSupplierId(e.supplierId ? Number(e.supplierId) : null);
       })
       .catch((err) => {
-        if (active) toast(err?.message ?? "Gagal memuat agenda", "danger");
+        if (active) lookupRef.current.toast(err?.message ?? "Gagal memuat agenda", "danger");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -180,7 +281,23 @@ export function EventFormDialog({
     return () => {
       active = false;
     };
-  }, [open, eventId, occurrenceDate, customerMap, projectMap, leadMap, invoiceMap, supplierMap, toast]);
+  }, [open, eventId, occurrenceDate]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    let active = true;
+    api<{ connected: boolean; groups: { id: string; subject: string }[] }>("GET", "/whatsapp/groups")
+      .then((res) => {
+        if (active) setWaGroups(res.groups ?? []);
+      })
+      .catch(() => {});
+    api<{ groupJids?: string[] }>("GET", "/whatsapp/schedule-notification/settings")
+      .then((res) => {
+        if (active) setWaDefaultGroupCount(Array.isArray(res?.groupJids) ? res.groupJids.length : 0);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [open]);
 
   async function save() {
     if (title.trim().length < 2) return toast("Judul agenda wajib diisi", "danger");
@@ -192,6 +309,19 @@ export function EventFormDialog({
       title: title.trim(),
       description: description.trim() || undefined,
       completionNote: completionNote.trim() || undefined,
+      location: location.trim() || null,
+      companyName: companyName.trim() || null,
+      contactPerson: contactPerson.trim() || null,
+      notifyWhatsapp,
+      whatsappTargetType: notifyWhatsapp ? whatsappTargetType : "GROUP",
+      whatsappGroupJid:
+        notifyWhatsapp && (whatsappTargetType === "GROUP" || whatsappTargetType === "BOTH") && whatsappGroupJid.trim()
+          ? whatsappGroupJid.trim()
+          : null,
+      whatsappPhone:
+        notifyWhatsapp && (whatsappTargetType === "PERSONAL" || whatsappTargetType === "BOTH") && whatsappPhone.trim()
+          ? whatsappPhone.trim()
+          : null,
       category, priority, recurrence,
       isAllDay: allDay,
       startDate: toIsoWib(startDate, allDay ? "00:00" : startTime),
@@ -199,13 +329,13 @@ export function EventFormDialog({
       recurrenceUntil: recurrence !== "NONE" && until ? toIsoWib(until, "23:59") : null,
       reminderMinutes: resolvedReminder,
       remindOnCreate,
-      assigneeId: people.find((p) => p.name === assignee)?.id ?? null,
+      assigneeId: assigneeId ?? (people.find((p) => p.name === assignee)?.id ?? null),
       attendeeIds: attendees.map((n) => people.find((p) => p.name === n)?.id).filter((x): x is number => !!x),
-      customerId: customerMap.find((x) => x.label === customerLabel)?.id ?? null,
-      projectId: projectMap.find((x) => x.label === projectLabel)?.id ?? null,
-      leadId: leadMap.find((x) => x.label === leadLabel)?.id ?? null,
-      invoiceId: invoiceMap.find((x) => x.label === invoiceLabel)?.id ?? null,
-      supplierId: supplierMap.find((x) => x.label === supplierLabel)?.id ?? null,
+      customerId: customerId ?? (customerMap.find((x) => x.label === customerLabel)?.id ?? null),
+      projectId: projectId ?? (projectMap.find((x) => x.label === projectLabel)?.id ?? null),
+      leadId: leadId ?? (leadMap.find((x) => x.label === leadLabel)?.id ?? null),
+      invoiceId: invoiceId ?? (invoiceMap.find((x) => x.label === invoiceLabel)?.id ?? null),
+      supplierId: supplierId ?? (supplierMap.find((x) => x.label === supplierLabel)?.id ?? null),
     };
     if (eventId) {
       body.status = status;
@@ -232,7 +362,7 @@ export function EventFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-xl md:max-w-2xl max-h-[90vh] flex flex-col p-6">
+      <DialogContent className="sm:max-w-xl md:max-w-3xl max-h-[90vh] flex flex-col p-6">
         <DialogHeader className="shrink-0 mb-1">
           <DialogTitle>{eventId ? "Edit Agenda" : "Buat Agenda"}</DialogTitle>
         </DialogHeader>
@@ -286,19 +416,36 @@ export function EventFormDialog({
                 </Pressable>
               ))}
             </View>
-            <View className="flex-row gap-3">
+            <View className="flex-col gap-3 md:flex-row">
               <View className="flex-1"><FormField label="Tanggal mulai" required><DatePicker value={startDate} onChange={setStartDate} /></FormField></View>
-              {!allDay ? <View className="w-28"><FormField label="Jam mulai (WIB)"><Input value={startTime} onChangeText={setStartTime} placeholder="09:00" /></FormField></View> : null}
+              {!allDay ? <View className="flex-1"><FormField label="Jam mulai (WIB)"><TimePicker value={startTime} onChange={setStartTime} placeholder="09:00" /></FormField></View> : null}
             </View>
-            <View className="flex-row gap-3">
+            <View className="flex-col gap-3 md:flex-row">
               <View className="flex-1"><FormField label="Tanggal selesai / deadline"><DatePicker value={endDate} onChange={setEndDate} clearable /></FormField></View>
-              {!allDay ? <View className="w-28"><FormField label="Jam selesai (WIB)"><Input value={endTime} onChangeText={setEndTime} placeholder="10:00" /></FormField></View> : null}
+              {!allDay ? <View className="flex-1"><FormField label="Jam selesai (WIB)"><TimePicker value={endTime} onChange={setEndTime} placeholder="10:00" /></FormField></View> : null}
             </View>
             <FormField label="Penanggung jawab">
-              <SearchableSelect value={assignee} onChange={setAssignee} options={names} placeholder="Pilih penanggung jawab" />
+              <UserSelect
+                value={assignee}
+                userId={assigneeId}
+                onChange={(u) => {
+                  if (u) {
+                    setAssignee(u.name || u.nama || "");
+                    setAssigneeId(Number(u.id));
+                  } else {
+                    setAssignee("");
+                    setAssigneeId(null);
+                  }
+                }}
+                placeholder="Pilih penanggung jawab"
+              />
             </FormField>
             <FormField label="Peserta / pihak terkait">
-              <MultiSelect values={attendees} onChange={setAttendees} options={names} placeholder="Pilih peserta" />
+              <UserMultiSelect
+                values={attendees}
+                onChange={setAttendees}
+                placeholder="Pilih peserta / pihak terkait"
+              />
             </FormField>
             <View className="flex-row gap-3">
               <View className="flex-1">
@@ -353,6 +500,139 @@ export function EventFormDialog({
                 </Text>
               </Pressable>
             ) : null}
+
+            {/* Informasi Klien & Lokasi (untuk Rekap & Kunjungan Offline) */}
+            <View className="border-t border-border/60 pt-2 gap-3">
+              <Text className="text-xs font-semibold text-muted-foreground">Informasi Klien & Lokasi (Opsional)</Text>
+              <View className="flex-col gap-3 md:flex-row">
+                <View className="flex-1">
+                  <FormField label="Perusahaan / Klien">
+                    <Input
+                      value={companyName}
+                      onChangeText={setCompanyName}
+                      placeholder="Contoh: PT ABC (otomatis terisi jika pilih Customer/Lead)"
+                    />
+                  </FormField>
+                </View>
+                <View className="flex-1">
+                  <FormField label="Contact Person">
+                    <Input
+                      value={contactPerson}
+                      onChangeText={setContactPerson}
+                      placeholder="Contoh: Bapak Budi / Ibu Sari"
+                    />
+                  </FormField>
+                </View>
+              </View>
+              <FormField label="Lokasi / Alamat Kunjungan">
+                <Input
+                  value={location}
+                  onChangeText={setLocation}
+                  placeholder="Contoh: Kantor, Bekasi, atau alamat kunjungan offline"
+                />
+              </FormField>
+            </View>
+
+            {/* Pengingat & Notifikasi WhatsApp Grup */}
+            <View className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 gap-2">
+              <View className="flex-row items-center justify-between gap-2">
+                <View className="flex-row items-center gap-1.5 flex-1">
+                  <MessageSquare size={15} color="#10b981" />
+                  <Text className="text-xs font-semibold text-foreground">Pengingat & Notifikasi WhatsApp</Text>
+                </View>
+                <Pressable
+                  onPress={() => setNotifyWhatsapp((v) => !v)}
+                  className={cn(
+                    "min-h-[30px] justify-center rounded-full border px-3",
+                    notifyWhatsapp ? "border-emerald-500 bg-emerald-500/15" : "border-border bg-card",
+                  )}
+                >
+                  <Text className={cn("text-xs font-medium", notifyWhatsapp ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground")}>
+                    {notifyWhatsapp ? "Aktif" : "Nonaktif"}
+                  </Text>
+                </Pressable>
+              </View>
+              <Text className="text-[11px] text-muted-foreground">
+                {notifyWhatsapp
+                  ? "Agenda ini akan dikirim ke WhatsApp saat disimpan, dan otomatis diingatkan kembali sesuai waktu 'Pengingat sebelum jadwal'."
+                  : "Aktifkan untuk membuat pengingat & notifikasi ke Grup WA atau chat WA Pribadi."}
+              </Text>
+              {notifyWhatsapp ? (
+                <View className="gap-2.5 pt-1">
+                  <View className="gap-1">
+                    <Text className="text-[11px] font-medium text-foreground">Tujuan Pengingat WhatsApp</Text>
+                    <View className="flex-row flex-wrap gap-1.5">
+                      {[
+                        { key: "GROUP" as const, label: "Grup WA" },
+                        { key: "PERSONAL" as const, label: "WA Pribadi" },
+                        { key: "BOTH" as const, label: "Grup & Pribadi" },
+                      ].map((opt) => (
+                        <Pressable
+                          key={opt.key}
+                          onPress={() => setWhatsappTargetType(opt.key)}
+                          className={cn(
+                            "min-h-[30px] justify-center rounded-full border px-3",
+                            whatsappTargetType === opt.key
+                              ? "border-emerald-500 bg-emerald-500/15"
+                              : "border-border bg-card",
+                          )}
+                        >
+                          <Text
+                            className={cn(
+                              "text-xs",
+                              whatsappTargetType === opt.key
+                                ? "font-semibold text-emerald-700 dark:text-emerald-400"
+                                : "text-muted-foreground",
+                            )}
+                          >
+                            {opt.label}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </View>
+
+                  {(whatsappTargetType === "GROUP" || whatsappTargetType === "BOTH") ? (
+                    <FormField label="Grup WhatsApp Tujuan">
+                      <SearchableSelect
+                        value={
+                          whatsappGroupJid
+                            ? (waGroups.find((g) => g.id === whatsappGroupJid)?.subject ?? whatsappGroupJid)
+                            : `Grup Default Pengaturan WA (${waDefaultGroupCount} grup)`
+                        }
+                        onChange={(label) => {
+                          if (label.startsWith("Grup Default")) {
+                            setWhatsappGroupJid("");
+                          } else {
+                            const found = waGroups.find((g) => g.subject === label);
+                            setWhatsappGroupJid(found?.id ?? "");
+                          }
+                        }}
+                        options={[
+                          `Grup Default Pengaturan WA (${waDefaultGroupCount} grup)`,
+                          ...waGroups.map((g) => g.subject),
+                        ]}
+                        placeholder="Pilih grup WA"
+                      />
+                    </FormField>
+                  ) : null}
+
+                  {(whatsappTargetType === "PERSONAL" || whatsappTargetType === "BOTH") ? (
+                    <FormField label="Nomor WhatsApp Pribadi (Opsional)">
+                      <Input
+                        value={whatsappPhone}
+                        onChangeText={setWhatsappPhone}
+                        placeholder="Contoh: 081234567890 (pisahkan koma jika lebih dari 1)"
+                        keyboardType="phone-pad"
+                      />
+                      <Text className="text-[10px] text-muted-foreground mt-1">
+                        Kosongkan untuk otomatis mengirim ke nomor WA Penanggung Jawab, Pembuat, & Peserta yang terdaftar di profil user.
+                      </Text>
+                    </FormField>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
             <View className="flex-row gap-3">
               <View className="flex-1">
                 <FormField label="Pengulangan">
@@ -367,50 +647,189 @@ export function EventFormDialog({
                 <View className="flex-1"><FormField label="Berulang sampai"><DatePicker value={until} onChange={setUntil} clearable /></FormField></View>
               ) : null}
             </View>
-            <View className="border-t border-border/60 pt-2 gap-3">
-              <Text className="text-xs font-semibold text-muted-foreground">Relasi Dokumen ERP (Opsional)</Text>
-              <View className="flex-row gap-3">
-                <View className="flex-1">
-                  <FormField label="Customer">
-                    <SearchableSelect
-                      value={customerLabel}
-                      onAddNew={() => setQuickCustomerOpen(true)}
-                      addNewLabel="+ Tambah Customer Baru"
-                      onChange={(v) => setCustomerLabel(v === customerLabel ? "" : v)}
-                      options={customerMap.map((x) => x.label)}
-                      placeholder="Pilih customer"
+            {hasAnyDocAccess ? (
+              <View className="border-t border-border/60 pt-2 gap-3">
+                <Text className="text-xs font-semibold text-muted-foreground">Relasi Dokumen ERP (Opsional)</Text>
+                
+                {canAccessCustomer || canAccessProject ? (
+                  canAccessCustomer && canAccessProject ? (
+                    <View className="flex-row gap-3">
+                      <View className="flex-1">
+                        <FormField label="Customer">
+                          <CustomerSelect
+                            value={customerLabel}
+                            customerId={customerId}
+                            onChange={(c) => {
+                              if (c) {
+                                setCustomerLabel(c.company || c.nama || c.name || "");
+                                setCustomerId(Number(c.id));
+                              } else {
+                                setCustomerLabel("");
+                                setCustomerId(null);
+                              }
+                            }}
+                            onAddNew={() => setQuickCustomerOpen(true)}
+                            placeholder="Pilih customer"
+                            allowClear
+                          />
+                        </FormField>
+                      </View>
+                      <View className="flex-1">
+                        <FormField label="Project">
+                          <ProjectSelect
+                            value={projectLabel}
+                            projectId={projectId}
+                            onChange={(p) => {
+                              if (p) {
+                                setProjectLabel(`${p.code || `#${p.id}`} - ${p.nama || p.name || ""}`);
+                                setProjectId(Number(p.id));
+                              } else {
+                                setProjectLabel("");
+                                setProjectId(null);
+                              }
+                            }}
+                            placeholder="Pilih project"
+                          />
+                        </FormField>
+                      </View>
+                    </View>
+                  ) : canAccessCustomer ? (
+                    <FormField label="Customer">
+                      <CustomerSelect
+                        value={customerLabel}
+                        customerId={customerId}
+                        onChange={(c) => {
+                          if (c) {
+                            setCustomerLabel(c.company || c.nama || c.name || "");
+                            setCustomerId(Number(c.id));
+                          } else {
+                            setCustomerLabel("");
+                            setCustomerId(null);
+                          }
+                        }}
+                        onAddNew={() => setQuickCustomerOpen(true)}
+                        placeholder="Pilih customer"
+                        allowClear
+                      />
+                    </FormField>
+                  ) : (
+                    <FormField label="Project">
+                      <ProjectSelect
+                        value={projectLabel}
+                        projectId={projectId}
+                        onChange={(p) => {
+                          if (p) {
+                            setProjectLabel(`${p.code || `#${p.id}`} - ${p.nama || p.name || ""}`);
+                            setProjectId(Number(p.id));
+                          } else {
+                            setProjectLabel("");
+                            setProjectId(null);
+                          }
+                        }}
+                        placeholder="Pilih project"
+                      />
+                    </FormField>
+                  )
+                ) : null}
+
+                {canAccessLead || canAccessInvoice ? (
+                  canAccessLead && canAccessInvoice ? (
+                    <View className="flex-row gap-3">
+                      <View className="flex-1">
+                        <FormField label="Lead / Prospek">
+                          <LeadSelect
+                            value={leadLabel}
+                            leadId={leadId}
+                            onChange={(l) => {
+                              if (l) {
+                                setLeadLabel(`${l.perusahaan || l.customer || l.nama || ""} (${l.pic || l.nama || "-"})`);
+                                setLeadId(Number(l.id));
+                              } else {
+                                setLeadLabel("");
+                                setLeadId(null);
+                              }
+                            }}
+                            placeholder="Pilih lead"
+                            allowClear
+                          />
+                        </FormField>
+                      </View>
+                      <View className="flex-1">
+                        <FormField label="Invoice">
+                          <InvoiceSelect
+                            value={invoiceLabel}
+                            invoiceId={invoiceId}
+                            onChange={(iv) => {
+                              if (iv) {
+                                setInvoiceLabel(`${iv.nomor || iv.number || `#${iv.id}`} - ${iv.customer || ""}`);
+                                setInvoiceId(Number(iv.id));
+                              } else {
+                                setInvoiceLabel("");
+                                setInvoiceId(null);
+                              }
+                            }}
+                            placeholder="Pilih invoice"
+                            allowClear
+                          />
+                        </FormField>
+                      </View>
+                    </View>
+                  ) : canAccessLead ? (
+                    <FormField label="Lead / Prospek">
+                      <LeadSelect
+                        value={leadLabel}
+                        leadId={leadId}
+                        onChange={(l) => {
+                          if (l) {
+                            setLeadLabel(`${l.perusahaan || l.customer || l.nama || ""} (${l.pic || l.nama || "-"})`);
+                            setLeadId(Number(l.id));
+                          } else {
+                            setLeadLabel("");
+                            setLeadId(null);
+                          }
+                        }}
+                        placeholder="Pilih lead"
+                        allowClear
+                      />
+                    </FormField>
+                  ) : (
+                    <FormField label="Invoice">
+                      <InvoiceSelect
+                        value={invoiceLabel}
+                        invoiceId={invoiceId}
+                        onChange={(iv) => {
+                          if (iv) {
+                            setInvoiceLabel(`${iv.nomor || iv.number || `#${iv.id}`} - ${iv.customer || ""}`);
+                            setInvoiceId(Number(iv.id));
+                          } else {
+                            setInvoiceLabel("");
+                            setInvoiceId(null);
+                          }
+                        }}
+                        placeholder="Pilih invoice"
+                        allowClear
+                      />
+                    </FormField>
+                  )
+                ) : null}
+
+                {canAccessSupplier ? (
+                  <FormField label="Vendor / Supplier">
+                    <SupplierSelect
+                      value={supplierLabel}
+                      supplierId={supplierId}
+                      onChange={(name, supp) => {
+                        setSupplierLabel(name || "");
+                        setSupplierId(supp?.id ? Number(supp.id) : null);
+                      }}
+                      placeholder="Pilih vendor / supplier"
+                      onAddNew={() => setQuickSupplierOpen(true)}
+                      allowClear
                     />
                   </FormField>
-                </View>
-                <View className="flex-1">
-                  <FormField label="Project">
-                    <SearchableSelect value={projectLabel} onChange={(v) => setProjectLabel(v === projectLabel ? "" : v)} options={projectMap.map((x) => x.label)} placeholder="Pilih project" />
-                  </FormField>
-                </View>
+                ) : null}
               </View>
-              <View className="flex-row gap-3">
-                <View className="flex-1">
-                  <FormField label="Lead / Prospek">
-                    <SearchableSelect value={leadLabel} onChange={(v) => setLeadLabel(v === leadLabel ? "" : v)} options={leadMap.map((x) => x.label)} placeholder="Pilih lead" />
-                  </FormField>
-                </View>
-                <View className="flex-1">
-                  <FormField label="Invoice">
-                    <SearchableSelect value={invoiceLabel} onChange={(v) => setInvoiceLabel(v === invoiceLabel ? "" : v)} options={invoiceMap.map((x) => x.label)} placeholder="Pilih invoice" />
-                  </FormField>
-                </View>
-              </View>
-              <FormField label="Vendor / Supplier">
-                <SearchableSelect
-                  value={supplierLabel}
-                  onChange={(v) => setSupplierLabel(v === supplierLabel ? "" : v)}
-                  options={supplierMap.map((x) => x.label)}
-                  placeholder="Pilih supplier"
-                  onAddNew={() => setQuickSupplierOpen(true)}
-                  addNewLabel="+ Tambah Supplier Baru"
-                />
-              </FormField>
-            </View>
+            ) : null}
             <FormField label="Deskripsi / catatan">
               <Textarea value={description} onChangeText={setDescription} numberOfLines={3} />
             </FormField>
@@ -430,6 +849,7 @@ export function EventFormDialog({
           onOpenChange={setQuickCustomerOpen}
           onSuccess={(newCust) => {
             setCustomerLabel(String(newCust.company || newCust.name || newCust.nama));
+            if (newCust.id) setCustomerId(Number(newCust.id));
           }}
         />
         <QuickAddSupplierDialog
@@ -437,6 +857,7 @@ export function EventFormDialog({
           onOpenChange={setQuickSupplierOpen}
           onSuccess={(newSupp) => {
             setSupplierLabel(String(newSupp.name || newSupp.nama));
+            if (newSupp.id) setSupplierId(Number(newSupp.id));
           }}
         />
       </DialogContent>
@@ -468,6 +889,7 @@ export function EventDetailDialog({
   const [occurrenceMode, setOccurrenceMode] = React.useState<"single" | "series">("single");
   const [noteInput, setNoteInput] = React.useState("");
   const [showCompleteInput, setShowCompleteInput] = React.useState(false);
+  const [sendingWa, setSendingWa] = React.useState(false);
   const isManual = item?.sourceModule === "calendar";
   const isRecurring = !!(item?.recurrence && item.recurrence !== "NONE");
 
@@ -541,6 +963,23 @@ export function EventDetailDialog({
     }
   }
 
+  async function sendToWaGroup() {
+    if (!item || !isManual) return;
+    setSendingWa(true);
+    try {
+      const res = await api<{ sent: number }>("POST", `/whatsapp/schedule-notification/event/${item.sourceId}`);
+      if (res.sent > 0) {
+        toast(`Agenda terkirim ke ${res.sent} grup WhatsApp`);
+      } else {
+        toast("Gagal mengirim agenda ke grup WhatsApp", "danger");
+      }
+    } catch (e: any) {
+      toast(e?.message ?? "Gagal mengirim ke grup WhatsApp", "danger");
+    } finally {
+      setSendingWa(false);
+    }
+  }
+
   const when = item.isAllDay
     ? `${tanggal(item.start)}${item.end && wibKey(item.end) !== wibKey(item.start) ? ` - ${tanggal(item.end)}` : ""} (Sepanjang hari)`
     : `${tanggal(item.start)}, ${wibTime(item.start)}${item.end ? ` - ${wibTime(item.end)}` : ""} WIB`;
@@ -575,6 +1014,36 @@ export function EventDetailDialog({
             {isRecurring ? <Row label="Pengulangan">{RECURRENCE_LABEL[item.recurrence!] ?? item.recurrence}</Row> : null}
             {isManual && detail?.attendees?.length ? (
               <Row label="Peserta">{detail.attendees.map((a: any) => a.user?.name).filter(Boolean).join(", ")}</Row>
+            ) : null}
+            {(item.companyName || detail?.companyName || detail?.customer?.company || detail?.customer?.name || detail?.lead?.company) ? (
+              <Row label="Perusahaan">
+                {item.companyName || detail?.companyName || detail?.customer?.company || detail?.customer?.name || detail?.lead?.company}
+              </Row>
+            ) : null}
+            {(item.contactPerson || detail?.contactPerson || detail?.customer?.pic || detail?.lead?.pic) ? (
+              <Row label="Contact Person">
+                {item.contactPerson || detail?.contactPerson || detail?.customer?.pic || detail?.lead?.pic}
+              </Row>
+            ) : null}
+            {(item.location || detail?.location) ? (
+              <Row label="Lokasi">{item.location || detail?.location}</Row>
+            ) : null}
+            {isManual && (item.notifyWhatsapp || detail?.notifyWhatsapp) ? (
+              <Row label="Pengingat WA">
+                <View className="self-start rounded-full bg-emerald-500/15 px-2.5 py-0.5">
+                  <Text className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    {(() => {
+                      const t = String(detail?.whatsappTargetType || item.whatsappTargetType || "GROUP").toUpperCase();
+                      if (t === "PERSONAL") {
+                        const phone = detail?.whatsappPhone || item.whatsappPhone;
+                        return phone ? `Aktif (WA Pribadi: ${phone})` : "Aktif (WA Pribadi PIC/Peserta)";
+                      }
+                      if (t === "BOTH") return "Aktif (Grup WA & Pribadi)";
+                      return "Aktif (Grup WA)";
+                    })()}
+                  </Text>
+                </View>
+              </Row>
             ) : null}
             {item.subtitle ? <Row label="Keterangan">{item.subtitle}</Row> : null}
             {(item.completionNote || detail?.completionNote) ? (
@@ -650,6 +1119,10 @@ export function EventDetailDialog({
                 ) : null}
                 <Button size="sm" variant="outline" onPress={() => { onClose(); onEdit(item.sourceId, occDate); }}>
                   <Pencil size={13} color={colors.text} /><Text className="text-xs">Edit</Text>
+                </Button>
+                <Button size="sm" variant="outline" disabled={sendingWa} onPress={sendToWaGroup}>
+                  <Send size={13} color="#10b981" />
+                  <Text className="text-xs text-emerald-600">{sendingWa ? "Mengirim..." : "Kirim ke WA"}</Text>
                 </Button>
                 <Button size="sm" variant="outline" onPress={() => setConfirmDelete(true)}>
                   <Trash2 size={13} color={colors.danger} /><Text className="text-xs text-danger">Hapus</Text>

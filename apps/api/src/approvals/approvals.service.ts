@@ -19,17 +19,15 @@ type ApprovalWithSteps = Approval & { steps: ApprovalStep[] };
 function plan(kind: ApprovalKind, needsBos: boolean): Group[] {
   switch (kind) {
     case "PENERIMAAN":
-      return [{ roles: ["GUDANG"], mode: "all" }, { roles: ["PROCUREMENT"], mode: "all" }];
-    case "OPNAME":
+      // Gudang mengonfirmasi fisik barang saat membuat penerimaan (bukan lewat menu Persetujuan);
+      // persetujuan cukup Procurement. Langkah GUDANG pada data lama otomatis diabaikan (lihat evaluate).
       return [{ roles: ["PROCUREMENT"], mode: "all" }];
+    case "OPNAME":
+      return [{ roles: ["PROCUREMENT", "FINANCE", "BOS"], mode: "any" }];
     case "PERMINTAAN_SURVEY":
       return [{ roles: ["PM", "BOS", "FINANCE"], mode: "any" }];
     case "SURAT_JALAN":
       return [{ roles: ["FINANCE", "BOS"], mode: "any" }];
-    case "PURCHASE_REQUEST":
-      return needsBos
-        ? [{ roles: ["FINANCE", "BOS", "GUDANG", "PM"], mode: "any" }, { roles: ["BOS"], mode: "all" }]
-        : [{ roles: ["FINANCE", "BOS", "GUDANG", "PM"], mode: "any" }];
     default:
       return needsBos
         ? [{ roles: ["FINANCE", "BOS"], mode: "any" }, { roles: ["BOS"], mode: "all" }]
@@ -164,6 +162,7 @@ export class ApprovalsService {
       await this.prisma.main.approval.update({ where: { id: approval.id }, data: { status: evaluated } });
       await this.fire(input.kind, input.entityId, evaluated);
     }
+    this.notifications.dataChange("approvals", "update", approval.id);
     return approval;
   }
 
@@ -243,10 +242,21 @@ export class ApprovalsService {
   private canRoleApprove(user: RequestUser | undefined, r: ApprovalWithSteps, evaluatedStatus: ApprovalStatus): boolean {
     if (!user) return true;
     if (user.role === "SUPER_ADMIN" || user.role === "ADMIN") return true;
-    if (r.requestedById === user.id) return false;
+    if (r.requestedById === user.id) {
+      if (!(user.role === "FINANCE" && (r.kind === "SUPPLIER_PO" || r.kind === "INVOICE_IN"))) {
+        return false;
+      }
+    }
 
     if (r.kind === "OPNAME") {
-      return user.role === "PROCUREMENT";
+      return (
+        user.role === "PROCUREMENT" ||
+        user.role === "FINANCE" ||
+        user.role === "BOS"
+      );
+    }
+    if (r.kind === "SURAT_JALAN") {
+      return user.role === "FINANCE" || user.role === "BOS";
     }
     if (r.kind === "PENERIMAAN") {
       return user.role === "GUDANG" || user.role === "PROCUREMENT";
@@ -258,18 +268,14 @@ export class ApprovalsService {
         (s) =>
           s.approverRole === (user.role as Role) ||
           (r.kind === "PERMINTAAN_SURVEY" &&
-            (user.role === "FINANCE" || user.role === "BOS" || user.role === "PM")) ||
-          (r.kind === "PURCHASE_REQUEST" &&
-            (user.role === "GUDANG" || user.role === "PROCUREMENT" || user.role === "FINANCE" || user.role === "BOS")),
+            (user.role === "FINANCE" || user.role === "BOS" || user.role === "PM")),
       );
     }
 
     return (
       r.steps.some((s) => s.approverRole === (user.role as Role)) ||
       (r.kind === "PERMINTAAN_SURVEY" &&
-        (user.role === "FINANCE" || user.role === "BOS" || user.role === "PM")) ||
-      (r.kind === "PURCHASE_REQUEST" &&
-        (user.role === "GUDANG" || user.role === "PROCUREMENT" || user.role === "FINANCE" || user.role === "BOS"))
+        (user.role === "FINANCE" || user.role === "BOS" || user.role === "PM"))
     );
   }
 
@@ -333,7 +339,13 @@ export class ApprovalsService {
 
     const items: unknown[] = [];
     for (const r of rows) {
-      if (user.role !== "SUPER_ADMIN" && r.requestedById === user.id) continue;
+      if (
+        user.role !== "SUPER_ADMIN" &&
+        r.requestedById === user.id &&
+        !(user.role === "FINANCE" && r.kind === "SUPPLIER_PO")
+      ) {
+        continue;
+      }
       const status = await this.evaluate(r, threshold);
       if (status !== "MENUNGGU") continue;
       if (!this.canRoleApprove(user, r, status)) continue;
@@ -344,11 +356,12 @@ export class ApprovalsService {
           : pendingSteps.filter(
               (s) =>
                 s.approverRole === (user.role as Role) ||
-                (r.kind === "OPNAME" && user.role === "PROCUREMENT") ||
+                (r.kind === "SURAT_JALAN" &&
+                  (user.role === "FINANCE" || user.role === "BOS")) ||
+                (r.kind === "OPNAME" &&
+                  (user.role === "PROCUREMENT" || user.role === "FINANCE" || user.role === "BOS")) ||
                 (r.kind === "PERMINTAAN_SURVEY" &&
-                  (user.role === "FINANCE" || user.role === "BOS" || user.role === "PM")) ||
-                (r.kind === "PURCHASE_REQUEST" &&
-                  (user.role === "GUDANG" || user.role === "PROCUREMENT" || user.role === "FINANCE" || user.role === "BOS")),
+                  (user.role === "FINANCE" || user.role === "BOS" || user.role === "PM")),
             );
       if (!relevant.length) continue;
       let requester = (r as any).requested_by;
@@ -386,23 +399,51 @@ export class ApprovalsService {
       }
       throw new ConflictException("Dokumen sudah diputuskan");
     }
-    if (user.role !== "SUPER_ADMIN" && approval.requestedById === user.id) {
+    if (
+      user.role !== "SUPER_ADMIN" &&
+      user.role !== "ADMIN" &&
+      user.role !== "BOS" &&
+      approval.requestedById === user.id &&
+      !(user.role === "FINANCE" && (approval.kind === "SUPPLIER_PO" || approval.kind === "INVOICE_IN"))
+    ) {
       throw new ForbiddenException("Pembuat dokumen tidak boleh menyetujui dokumennya sendiri");
     }
     if (
       approval.kind === "OPNAME" &&
       user.role !== "PROCUREMENT" &&
+      user.role !== "FINANCE" &&
+      user.role !== "BOS" &&
       user.role !== "SUPER_ADMIN" &&
       user.role !== "ADMIN"
     ) {
-      throw new ForbiddenException("Opname hanya dapat disetujui oleh Procurement");
+      throw new ForbiddenException("Opname hanya dapat disetujui oleh Procurement, Finance, atau Bos");
+    }
+    if (
+      approval.kind === "SURAT_JALAN" &&
+      user.role !== "FINANCE" &&
+      user.role !== "BOS" &&
+      user.role !== "SUPER_ADMIN" &&
+      user.role !== "ADMIN"
+    ) {
+      throw new ForbiddenException("Surat Jalan hanya dapat disetujui oleh Finance atau Bos");
     }
 
     const pending = approval.steps.filter((s) => s.status === "MENUNGGU");
     let step =
       pending.find((s) => s.approverRole === (user.role as Role)) ??
       (user.role === "SUPER_ADMIN" || user.role === "ADMIN" ? pending[0] : undefined);
-    if (!step && approval.kind === "OPNAME" && user.role === "PROCUREMENT") {
+    if (
+      !step &&
+      approval.kind === "OPNAME" &&
+      (user.role === "PROCUREMENT" || user.role === "FINANCE" || user.role === "BOS")
+    ) {
+      step = pending[0];
+    }
+    if (
+      !step &&
+      approval.kind === "SURAT_JALAN" &&
+      (user.role === "FINANCE" || user.role === "BOS")
+    ) {
       step = pending[0];
     }
     if (
@@ -412,20 +453,12 @@ export class ApprovalsService {
     ) {
       step = pending[0];
     }
-    if (
-      !step &&
-      approval.kind === "PURCHASE_REQUEST" &&
-      (user.role === "GUDANG" || user.role === "PROCUREMENT" || user.role === "FINANCE" || user.role === "BOS")
-    ) {
-      step = pending[0];
-    }
     if (!step) throw new ForbiddenException(`Peran ${user.role} bukan penyetuju dokumen ini`);
 
-    if (approval.kind === "OPNAME") {
+    if (approval.kind === "OPNAME" || approval.kind === "SURAT_JALAN") {
       await this.prisma.main.approvalStep.updateMany({
         where: { approvalId, status: "MENUNGGU" },
         data: {
-          approverRole: "PROCUREMENT",
           status: approve ? "DISETUJUI" : "DITOLAK",
           decidedById: user.id,
           decidedAt: new Date(),

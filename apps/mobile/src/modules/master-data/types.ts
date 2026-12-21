@@ -6,9 +6,12 @@ export type MasterKey =
   | "gudang"
   | "sumber-lead"
   | "alasan-lost"
+  | "jenis-transaksi"
   | "jenis-kunjungan"
   | "kategori-pengeluaran"
   | "cost-center"
+  | "kategori-aset"
+  | "lokasi-aset"
   | "pengaturan-sistem";
 
 export type DeleteTarget = {

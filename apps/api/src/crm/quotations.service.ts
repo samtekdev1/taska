@@ -11,6 +11,8 @@ import { NotificationsService } from "../notifications/notifications.service.js"
 import { DocumentNumberService } from "../document-number/document-number.service.js";
 import { ApprovalsService } from "../approvals/approvals.service.js";
 import { UploadService } from "../upload/upload.service.js";
+import { SettingsService } from "../settings/settings.service.js";
+import { LetterheadService } from "../common/letterhead/letterhead.service.js";
 import { ReservationsService } from "../stock/reservations.service.js";
 import { paginate, type PageQuery } from "../common/dto/page-query.js";
 import { orderBy, pageSkip } from "../common/utils/query.js";
@@ -25,6 +27,14 @@ import {
   type QuotationItemData,
   type QuotationMeta,
 } from "./quotation-excel.js";
+import { quotationMetaFromRow, quotationMetaToData } from "./quotation-meta.js";
+import { itemDiscountFields } from "./item-discount.js";
+
+/** Harga penawaran sudah termasuk PPN bila grand total = total − diskon (PPN berada di dalam harga). */
+function quotationPpnIncluded(row: { total: unknown; discount: unknown; ppn: unknown; grandTotal: unknown }): boolean {
+  const net = Number(row.total || 0) - Number(row.discount || 0);
+  return Number(row.ppn || 0) > 0 && net > 0 && Math.abs(Number(row.grandTotal || 0) - net) < 2;
+}
 
 const MANUAL_STATUSES = [
   "NOT_YET",
@@ -46,6 +56,9 @@ function normalizeQuotationStatus(status?: string): string | undefined {
   return status;
 }
 
+
+/** Tarif PPh — sama dengan PPH_MODE_OPTIONS di aplikasi (modules/quotation/lib.ts). */
+const PPH_RATES: Record<string, number> = { pph23: 0.02, pph4_2: 0.0175, pph21: 0.025, pph22: 0.015 };
 @Injectable()
 export class QuotationsService {
   constructor(
@@ -56,7 +69,26 @@ export class QuotationsService {
     private readonly approvals: ApprovalsService,
     private readonly upload: UploadService,
     private readonly reservations: ReservationsService,
+    private readonly settings: SettingsService,
+    private readonly letterhead: LetterheadService,
   ) {}
+
+  private async resolveKopDefaults(meta?: any): Promise<{ kopText?: string; kopLogoDataUrl?: string }> {
+    const company = await this.settings.getCompanyProfile().catch(() => null);
+    const defaultKopText = company?.name
+      ? `${company.name}${company.address ? `\n${company.address}` : ""}${company.phone ? ` · Telp: ${company.phone}` : ""}${company.email ? ` · Email: ${company.email}` : ""}`
+      : undefined;
+    const kopText = meta?.kopText?.trim() || defaultKopText;
+    let kopLogoDataUrl: string | undefined;
+    const logoId = Number((meta as any)?.kopLogoFileId || company?.logoFileId || 0);
+    if (logoId > 0) {
+      try {
+        const logo = await this.upload.read(logoId);
+        kopLogoDataUrl = `data:image/png;base64,${logo.buffer.toString("base64")}`;
+      } catch {}
+    }
+    return { kopText, kopLogoDataUrl };
+  }
 
   private normalizeItem(it: any, idx: number): QuotationItemData {
     const serialNumbers = Array.isArray(it.serialNumbers)
@@ -87,104 +119,31 @@ export class QuotationsService {
       ...(it.outOfStockAutoSwap ? { outOfStockAutoSwap: true } : {}),
       ...(it.pphMode ? { pphMode: String(it.pphMode) } : {}),
       ...(it.tipePph ? { tipePph: String(it.tipePph) } : {}),
+      ...itemDiscountFields(it),
     };
   }
 
-  private metaKey(id: number): string {
-    return `quotation.meta.${id}`;
-  }
-
+  /** Metadata penawaran dibaca dari kolom tabel Quotation. */
   private async getMetaMap(ids: number[]): Promise<Map<number, QuotationMeta>> {
     const map = new Map<number, QuotationMeta>();
     if (!ids.length) return map;
-    const keys = ids.map((id) => this.metaKey(id));
-    const settings = await this.prisma.main.systemSetting.findMany({
-      where: { key: { in: keys } },
-    });
-    for (const s of settings) {
-      const id = Number(s.key.replace("quotation.meta.", ""));
-      if (!Number.isFinite(id)) continue;
-      try {
-        const parsed = JSON.parse(s.value) as QuotationMeta;
-        map.set(id, {
-          items: Array.isArray(parsed.items) ? parsed.items : [],
-          subject: parsed.subject,
-          intro: parsed.intro,
-          notes: Array.isArray(parsed.notes) ? parsed.notes : DEFAULT_QUOTATION_NOTES,
-          city: parsed.city,
-          kopText: parsed.kopText,
-          customerAddress: parsed.customerAddress,
-          signerName: parsed.signerName,
-          signerTitle: parsed.signerTitle,
-          latestFileId: parsed.latestFileId ?? null,
-          latestFileName: parsed.latestFileName ?? null,
-          stockConflictFlag: Boolean(parsed.stockConflictFlag),
-          stockConflictMessage: parsed.stockConflictMessage ?? null,
-          autoSwapLogs: Array.isArray(parsed.autoSwapLogs) ? parsed.autoSwapLogs : [],
-          emergencyPrId: parsed.emergencyPrId ?? null,
-          emergencyPrNumber: parsed.emergencyPrNumber ?? null,
-        });
-      } catch {
-        // ignore invalid json
-      }
-    }
+    const rows = await this.prisma.main.quotation.findMany({ where: { id: { in: ids } } });
+    for (const r of rows) map.set(r.id, quotationMetaFromRow(r));
     return map;
   }
 
-  private async saveMeta(id: number, patch: Partial<QuotationMeta>, userId?: number): Promise<QuotationMeta> {
-    const existingMap = await this.getMetaMap([id]);
-    const current: QuotationMeta = existingMap.get(id) ?? {
-      items: [],
-      notes: DEFAULT_QUOTATION_NOTES,
-    };
-    const merged: QuotationMeta = {
-      ...current,
-      ...patch,
-      items: patch.items !== undefined ? patch.items : current.items,
-      notes: patch.notes !== undefined && patch.notes.length > 0 ? patch.notes : current.notes,
-    };
-    const isDefaultNotes =
-      Array.isArray(merged.notes) &&
-      merged.notes.length === DEFAULT_QUOTATION_NOTES.length &&
-      merged.notes.every((n, i) => n === DEFAULT_QUOTATION_NOTES[i]);
-
-    const toStore: Record<string, any> = { ...merged };
-    if (isDefaultNotes) {
-      delete toStore.notes;
-    }
-    const key = this.metaKey(id);
-    const jsonVal = JSON.stringify(toStore);
+  private async saveMeta(id: number, patch: Partial<QuotationMeta>, _userId?: number): Promise<QuotationMeta> {
+    const data = quotationMetaToData(patch);
     try {
-      await this.prisma.main.systemSetting.upsert({
-        where: { key },
-        update: {
-          value: jsonVal,
-          ...(userId ? { updatedById: userId } : {}),
-        },
-        create: {
-          key,
-          value: jsonVal,
-          description: `Metadata item & template penawaran #${id}`,
-          ...(userId ? { updatedById: userId } : {}),
-        },
-      });
-    } catch (err: any) {
-      await this.prisma.main.$executeRawUnsafe("ALTER TABLE `SystemSetting` MODIFY COLUMN `value` LONGTEXT NOT NULL").catch(() => {});
-      await this.prisma.main.systemSetting.upsert({
-        where: { key },
-        update: {
-          value: jsonVal,
-          ...(userId ? { updatedById: userId } : {}),
-        },
-        create: {
-          key,
-          value: jsonVal,
-          description: `Metadata item & template penawaran #${id}`,
-          ...(userId ? { updatedById: userId } : {}),
-        },
-      });
+      const row = Object.keys(data).length
+        ? await this.prisma.main.quotation.update({ where: { id }, data: data as never })
+        : await this.prisma.main.quotation.findUnique({ where: { id } });
+      return row ? quotationMetaFromRow(row) : { items: [], notes: DEFAULT_QUOTATION_NOTES };
+    } catch (e) {
+      console.warn("Gagal menyimpan metadata penawaran #" + id + ":", (e as Error).message);
+      const row = await this.prisma.main.quotation.findUnique({ where: { id } });
+      return row ? quotationMetaFromRow(row) : { items: [], notes: DEFAULT_QUOTATION_NOTES };
     }
-    return merged;
   }
 
   private isExpired(validUntil: Date | null): boolean {
@@ -342,15 +301,17 @@ export class QuotationsService {
   }
 
   /** Baris penawaran untuk lead (dibuat otomatis saat Qualification atau manual). */
-  async createForLead(leadId: number | undefined, user: RequestUser, dto?: QuotationDto) {
+  async createForLead(leadId: number | null | undefined, user: RequestUser, dto?: QuotationDto) {
     const lead = leadId
       ? await this.prisma.main.lead.findUnique({ where: { id: leadId } })
-      : await this.prisma.main.lead.findFirst({ orderBy: { id: "desc" } });
-    if (!lead) throw new NotFoundException("Lead tidak ditemukan");
+      : null;
+    if (leadId && !lead) throw new NotFoundException("Lead tidak ditemukan");
 
-    const existing = await this.prisma.main.quotation.findFirst({ where: { leadId: lead.id } });
-    if (existing && !dto?.total && !dto?.grandTotal && (!dto?.items || dto.items.length === 0)) {
-      return this.get(existing.id);
+    if (lead) {
+      const existing = await this.prisma.main.quotation.findFirst({ where: { leadId: lead.id } });
+      if (existing && !dto?.total && !dto?.grandTotal && (!dto?.items || dto.items.length === 0)) {
+        return this.get(existing.id);
+      }
     }
 
     const number = await this.docnum.next("penawaran");
@@ -360,29 +321,29 @@ export class QuotationsService {
           .map((it, idx) => this.normalizeItem(it, idx))
       : [];
     const itemsSum = items.reduce((s, it) => s + it.qty * it.harga, 0);
-    const total = itemsSum > 0 ? itemsSum : (dto?.total ?? dto?.grandTotal ?? Number(lead.estimatedValue || 0));
+    const total = itemsSum > 0 ? itemsSum : (dto?.total ?? dto?.grandTotal ?? (lead ? Number(lead.estimatedValue || 0) : 0));
     const discount = dto?.discount ?? 0;
     const netBeforeTax = Math.max(0, total - discount);
     const ppn = dto?.ppn !== undefined ? dto.ppn : Math.round(netBeforeTax * 0.11);
     const itemsPph = items.reduce((acc, it) => {
       const mode = (it as any).pphMode || "none";
-      const rate = mode === "pph21" ? 0.005 : mode === "pph23" ? 0.02 : mode === "pph4_2" ? 0.0175 : mode === "pph22" ? 0.015 : 0;
+      const rate = PPH_RATES[mode] ?? 0;
       return acc + Math.round((Number(it.qty) || 0) * (Number(it.harga) || 0) * rate);
     }, 0);
     const pph = dto?.pph !== undefined ? dto.pph : itemsPph;
     const grandTotal =
       dto?.grandTotal !== undefined
         ? dto.grandTotal
-        : Math.max(0, netBeforeTax + ppn - pph);
+        : netBeforeTax + ppn; // nilai penawaran = DPP + PPN; PPh dipotong customer saat membayar
     const mappedStatus =
       normalizeQuotationStatus(dto?.status) ?? (grandTotal > 0 || items.length > 0 ? "DRAFT" : "NOT_YET");
 
     const row = await this.prisma.main.quotation.create({
       data: {
         number,
-        leadId: lead.id,
-        customerId: dto?.customerId ?? lead.customerId,
-        ownerId: lead.owner_id,
+        leadId: lead ? lead.id : null,
+        customerId: dto?.customerId ?? lead?.customerId ?? null,
+        ownerId: lead ? lead.owner_id : user.id,
         total,
         ppn,
         discount,
@@ -427,6 +388,21 @@ export class QuotationsService {
         },
         user?.id,
       );
+      // Dokumen yang diupload saat membuat penawaran = Versi 1 di riwayat
+      await this.prisma.main.quotationVersion.create({
+        data: {
+          quotationId: row.id,
+          version: 1,
+          fileId: dto.fileId,
+          total,
+          ppn,
+          discount,
+          grandTotal,
+          note: `Dokumen Penawaran: ${f?.originalName || "File"}`,
+          createdById: user.id,
+        },
+      });
+      await this.prisma.main.quotation.update({ where: { id: row.id }, data: { currentVersion: 1 } });
     }
 
     if (items.length > 0) {
@@ -446,10 +422,10 @@ export class QuotationsService {
       action: "BUAT_PENAWARAN",
       entityType: "quotation",
       entityId: row.id,
-      detail: `${row.number} — ${lead.name}`,
+      detail: lead ? `${row.number} — ${lead.name}` : row.number,
     });
     this.notifications.dataChange("quotations", "create", row.id);
-    this.notifications.dataChange("leads", "update", lead.id);
+    if (lead) this.notifications.dataChange("leads", "update", lead.id);
     return this.get(row.id);
   }
 
@@ -481,14 +457,14 @@ export class QuotationsService {
         : Math.round(netBeforeTax * 0.11);
     const itemsPph = activeItems.reduce((acc, it) => {
       const mode = (it as any).pphMode || "none";
-      const rate = mode === "pph21" ? 0.005 : mode === "pph23" ? 0.02 : mode === "pph4_2" ? 0.0175 : mode === "pph22" ? 0.015 : 0;
+      const rate = PPH_RATES[mode] ?? 0;
       return acc + Math.round((Number(it.qty) || 0) * (Number(it.harga) || 0) * rate);
     }, 0);
     const pph = dto.pph !== undefined ? dto.pph : (itemsPph > 0 ? itemsPph : Number((existingMeta as any)?.pph ?? 0));
     const grandTotal =
       dto.grandTotal !== undefined
         ? dto.grandTotal
-        : Math.max(0, netBeforeTax + ppn - pph);
+        : netBeforeTax + ppn; // nilai penawaran = DPP + PPN; PPh dipotong customer saat membayar
 
     const mappedStatus = normalizeQuotationStatus(dto.status);
     const nextVersion =
@@ -500,6 +476,7 @@ export class QuotationsService {
 
     const data = {
       ...(dto.customerId !== undefined ? { customerId: dto.customerId } : {}),
+      ...(dto.leadId !== undefined ? { leadId: dto.leadId } : {}),
       ...(dto.validUntil !== undefined ? { validUntil: dto.validUntil && String(dto.validUntil).trim() !== "" ? new Date(dto.validUntil) : null } : {}),
       total,
       ppn,
@@ -695,6 +672,7 @@ export class QuotationsService {
       ppn: Number(row.ppn),
       discount: Number(row.discount),
       grandTotal: Number(row.grandTotal),
+      ppnIncluded: quotationPpnIncluded(row),
       notes: mergedMeta.notes,
       signerName: mergedMeta.signerName || row.owner?.name || "Sales",
       signerTitle: mergedMeta.signerTitle,
@@ -760,14 +738,16 @@ export class QuotationsService {
     if (!row) throw new NotFoundException("Penawaran tidak ditemukan");
 
     const meta = (await this.getMetaMap([id])).get(id);
+    const [kop, lh] = await Promise.all([this.resolveKopDefaults(meta), this.letterhead.resolve()]);
     const buffer = await buildQuotationXlsx({
       quoteNo: row.number,
       date: row.createdAt,
-      city: meta?.city || "Bekasi",
+      city: meta?.city || lh.city || "Bekasi",
       customerName: row.customer?.name || "-",
       customerAddress: meta?.customerAddress || row.customer?.address || "Di Tempat",
       leadName: row.lead?.name || "-",
-      kopText: meta?.kopText,
+      kopText: kop.kopText,
+      letterhead: lh,
       subject: meta?.subject,
       intro: meta?.intro,
       items: meta?.items ?? [],
@@ -775,6 +755,7 @@ export class QuotationsService {
       ppn: Number(row.ppn),
       discount: Number(row.discount),
       grandTotal: Number(row.grandTotal),
+      ppnIncluded: quotationPpnIncluded(row),
       notes: meta?.notes ?? DEFAULT_QUOTATION_NOTES,
       signerName: meta?.signerName || row.owner?.name || "Sales",
       signerTitle: meta?.signerTitle,
@@ -797,15 +778,18 @@ export class QuotationsService {
     if (!row) throw new NotFoundException("Penawaran tidak ditemukan");
 
     const meta = (await this.getMetaMap([id])).get(id);
+    const [kop, lh] = await Promise.all([this.resolveKopDefaults(meta), this.letterhead.resolve()]);
     const buffer = await buildQuotationPdf({
       quoteNo: row.number,
       date: row.createdAt,
-      city: meta?.city || "Bekasi",
+      city: meta?.city || lh.city || "Bekasi",
       customerName: row.customer?.name || "-",
       customerAddress: meta?.customerAddress || row.customer?.address || "Di Tempat",
       leadName: row.lead?.name || "-",
-      kopText: meta?.kopText,
+      kopText: kop.kopText,
       kopLogoUrl: (meta as any)?.kopLogoUrl,
+      kopLogoDataUrl: kop.kopLogoDataUrl,
+      letterhead: lh,
       subject: meta?.subject,
       intro: meta?.intro,
       items: meta?.items ?? [],
@@ -813,6 +797,7 @@ export class QuotationsService {
       ppn: Number(row.ppn),
       discount: Number(row.discount),
       grandTotal: Number(row.grandTotal),
+      ppnIncluded: quotationPpnIncluded(row),
       notes: meta?.notes ?? DEFAULT_QUOTATION_NOTES,
       signerName: meta?.signerName || row.owner?.name || "Sales",
       signerTitle: meta?.signerTitle,
@@ -845,29 +830,43 @@ export class QuotationsService {
         },
       });
       if (leadRow) {
-        const suggestedNo = await this.docnum.suggest("penawaran");
+        const [suggestedNo, kop, lh] = await Promise.all([
+          this.docnum.suggest("penawaran"),
+          this.resolveKopDefaults(),
+          this.letterhead.resolve(),
+        ]);
         const buffer = await buildQuotationXlsx({
           quoteNo: query.nomor || suggestedNo,
           date: new Date(),
-          city: "Bekasi",
+          city: lh.city || "Bekasi",
           customerName: leadRow.customer?.name || query.customer || "-",
           leadName: leadRow.name,
           total: Number(leadRow.estimatedValue) || 0,
           signerName: leadRow.owner?.name || query.signer || "Sales",
+          kopText: kop.kopText,
+          kopLogoDataUrl: kop.kopLogoDataUrl,
+          letterhead: lh,
         });
         const safeName = leadRow.name.replace(/[^a-zA-Z0-9_-]/g, "-");
         return { buffer, filename: `Template-Penawaran-${safeName}.xlsx` };
       }
     }
 
-    const suggestedNo = query.nomor || (await this.docnum.suggest("penawaran"));
+    const [suggestedNo, kop, lh] = await Promise.all([
+      query.nomor ? Promise.resolve(query.nomor) : this.docnum.suggest("penawaran"),
+      this.resolveKopDefaults(),
+      this.letterhead.resolve(),
+    ]);
     const buffer = await buildQuotationXlsx({
       quoteNo: suggestedNo,
       date: new Date(),
-      city: "Bekasi",
+      city: lh.city || "Bekasi",
       customerName: query.customer || "-",
       leadName: query.lead || "Pekerjaan",
       signerName: query.signer || "Sales",
+      kopText: kop.kopText,
+      kopLogoDataUrl: kop.kopLogoDataUrl,
+      letterhead: lh,
     });
     return {
       buffer,
@@ -898,29 +897,43 @@ export class QuotationsService {
         },
       });
       if (leadRow) {
-        const suggestedNo = await this.docnum.suggest("penawaran");
+        const [suggestedNo, kop, lh] = await Promise.all([
+          this.docnum.suggest("penawaran"),
+          this.resolveKopDefaults(),
+          this.letterhead.resolve(),
+        ]);
         const buffer = await buildQuotationPdf({
           quoteNo: query.nomor || suggestedNo,
           date: new Date(),
-          city: "Bekasi",
+          city: lh.city || "Bekasi",
           customerName: leadRow.customer?.name || query.customer || "-",
           leadName: leadRow.name,
           total: Number(leadRow.estimatedValue) || 0,
           signerName: leadRow.owner?.name || query.signer || "Sales",
+          kopText: kop.kopText,
+          kopLogoDataUrl: kop.kopLogoDataUrl,
+          letterhead: lh,
         });
         const safeName = leadRow.name.replace(/[^a-zA-Z0-9_-]/g, "-");
         return { buffer, filename: `Template-Penawaran-${safeName}.pdf` };
       }
     }
 
-    const suggestedNo = query.nomor || (await this.docnum.suggest("penawaran"));
+    const [suggestedNo, kop, lh] = await Promise.all([
+      query.nomor ? Promise.resolve(query.nomor) : this.docnum.suggest("penawaran"),
+      this.resolveKopDefaults(),
+      this.letterhead.resolve(),
+    ]);
     const buffer = await buildQuotationPdf({
       quoteNo: suggestedNo,
       date: new Date(),
-      city: "Bekasi",
+      city: lh.city || "Bekasi",
       customerName: query.customer || "-",
       leadName: query.lead || "Pekerjaan",
       signerName: query.signer || "Sales",
+      kopText: kop.kopText,
+      kopLogoDataUrl: kop.kopLogoDataUrl,
+      letterhead: lh,
     });
     return {
       buffer,
@@ -979,21 +992,17 @@ export class QuotationsService {
         ? parsed.grandTotal
         : netBeforeTax + ppn;
 
-    const nextVer = (row.currentVersion || 0) + 1;
-
-    await this.prisma.main.quotationVersion.create({
-      data: {
-        quotationId: id,
-        version: nextVer,
-        fileId: savedFile.id,
-        total,
-        ppn,
-        discount,
-        grandTotal,
-        note: `Upload file ${savedFile.originalName}`,
-        createdById: user.id,
-      },
-    });
+    // Upload pertama mengisi Versi 1 yang masih kosong / auto-generate; berikutnya = versi baru.
+    const claim = await this.claimableFirstVersion(id);
+    const nextVer = claim ? 1 : await this.nextVersionNumber(id);
+    const verData = { fileId: savedFile.id, total, ppn, discount, grandTotal, note: `Upload file ${savedFile.originalName}` };
+    if (claim) {
+      await this.prisma.main.quotationVersion.update({ where: { id: claim.id }, data: verData });
+    } else {
+      await this.prisma.main.quotationVersion.create({
+        data: { quotationId: id, version: nextVer, ...verData, createdById: user.id },
+      });
+    }
 
     await this.prisma.main.quotation.update({
       where: { id },
@@ -1134,14 +1143,33 @@ export class QuotationsService {
     return updated;
   }
 
+  /**
+   * Versi 1 yang belum berisi dokumen dari user (masih kosong / hanya Excel hasil generate otomatis)
+   * dipakai oleh upload dokumen pertama, supaya upload pertama = Versi 1 (bukan langsung Versi 2).
+   */
+  private async claimableFirstVersion(quotationId: number) {
+    const versions = await this.prisma.main.quotationVersion.findMany({
+      where: { quotationId },
+      orderBy: { version: "asc" },
+      select: { id: true, version: true, fileId: true, note: true },
+    });
+    const v = versions[0];
+    if (versions.length === 1 && v && v.version === 1 && (!v.fileId || /^Auto-generated/i.test(v.note || ""))) return v;
+    return null;
+  }
+
+  /** Nomor versi berikutnya diambil dari riwayat yang benar-benar ada (bukan currentVersion yang bisa naik tanpa riwayat). */
+  private async nextVersionNumber(quotationId: number) {
+    const agg = await this.prisma.main.quotationVersion.aggregate({ where: { quotationId }, _max: { version: true } });
+    return (agg._max.version ?? 0) + 1;
+  }
+
   /** Revisi = versi baru, riwayat tidak boleh hilang (PRD #14). */
   async addVersion(id: number, dto: VersionDto, user: RequestUser) {
     const row = await this.getEditable(id, user);
 
-    // Jika versi 1 sudah ada tapi belum memiliki fileId dan belum ada versi 2+, update fileId di versi 1
-    const v1WithoutFile = await this.prisma.main.quotationVersion.findFirst({
-      where: { quotationId: id, version: 1, fileId: null },
-    });
+    // Upload dokumen pertama mengisi Versi 1 yang masih kosong / auto-generate
+    const v1WithoutFile = dto.fileId ? await this.claimableFirstVersion(id) : null;
     const totalVersions = await this.prisma.main.quotationVersion.count({ where: { quotationId: id } });
 
     if (totalVersions === 1 && v1WithoutFile && dto.fileId) {
@@ -1156,6 +1184,7 @@ export class QuotationsService {
           note: dto.note?.trim() ? `[STATUS:Menunggu] ${dto.note.trim()}` : v1WithoutFile.note,
         },
       });
+      await this.prisma.main.quotation.update({ where: { id }, data: { currentVersion: 1 } });
       const f = await this.attachFile(id, dto.fileId);
       await this.saveMeta(
         id,
@@ -1169,14 +1198,14 @@ export class QuotationsService {
       return this.get(id);
     }
 
-    const version = (row.currentVersion || 0) + 1;
+    const version = await this.nextVersionNumber(id);
 
     // Bekukan status versi sebelumnya jika ada
-    if (row.currentVersion > 0) {
+    if (version > 1) {
       const prevStatusLabel = row.status === "REJECTED" ? "Ditolak" : row.status === "APPROVED" ? "Disetujui" : "Ditolak";
       await this.prisma.main.quotationVersion.updateMany({
-        where: { quotationId: id, version: row.currentVersion },
-        data: { note: `[STATUS:${prevStatusLabel}] Versi ${row.currentVersion}` },
+        where: { quotationId: id, version: version - 1 },
+        data: { note: `[STATUS:${prevStatusLabel}] Versi ${version - 1}` },
       }).catch(() => {});
     }
 
@@ -1250,14 +1279,19 @@ export class QuotationsService {
     });
 
     const maxVer = remaining[0];
+    const currentQ = await this.prisma.main.quotation.findUnique({
+      where: { id },
+      select: { total: true, ppn: true, discount: true, grandTotal: true, currentVersion: true },
+    });
+
     await this.prisma.main.quotation.update({
       where: { id },
       data: {
-        currentVersion: maxVer ? maxVer.version : 0,
-        total: maxVer ? maxVer.total : 0,
-        ppn: maxVer ? maxVer.ppn : 0,
-        discount: maxVer ? maxVer.discount : 0,
-        grandTotal: maxVer ? maxVer.grandTotal : 0,
+        currentVersion: maxVer ? maxVer.version : (currentQ?.currentVersion ?? 0),
+        total: maxVer ? maxVer.total : (currentQ?.total ?? 0),
+        ppn: maxVer ? maxVer.ppn : (currentQ?.ppn ?? 0),
+        discount: maxVer ? maxVer.discount : (currentQ?.discount ?? 0),
+        grandTotal: maxVer ? maxVer.grandTotal : (currentQ?.grandTotal ?? 0),
       },
     });
 
@@ -1288,7 +1322,6 @@ export class QuotationsService {
       await tx.approval.deleteMany({ where: { kind: "PENAWARAN", entityId: id } });
       await tx.followUp.deleteMany({ where: { quotationId: id } });
       await tx.quotationVersion.deleteMany({ where: { quotationId: id } });
-      await tx.systemSetting.deleteMany({ where: { key: this.metaKey(id) } });
       await tx.quotation.delete({ where: { id } });
     });
     await this.audit.log({

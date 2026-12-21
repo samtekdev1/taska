@@ -1,11 +1,14 @@
 import { Transform, Type } from "class-transformer";
 import {
+  ArrayMaxSize,
   IsArray,
   IsDateString,
   IsIn,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
+  Max,
   Min,
   MinLength,
   ValidateNested,
@@ -36,8 +39,14 @@ export class MovementListQuery extends PageQuery {
 }
 
 export class SummaryQuery extends PageQuery {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(5000)
+  override limit = 500;
+
   @IsOptional() @Type(() => Number) @IsInt()
   warehouseId?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt()
+  productId?: number;
 
   @IsOptional() @IsIn(["true", "false"])
   lowOnly?: "true" | "false";
@@ -69,7 +78,40 @@ export class TransferDto {
   deliveryNoteId?: number;
 }
 
+export class TransferBatchItemDto {
+  @Type(() => Number) @IsInt()
+  productId!: number;
+
+  @Type(() => Number) @IsInt() @Min(1)
+  qty!: number;
+
+  @IsOptional() @IsArray() @IsString({ each: true })
+  serials?: string[];
+}
+
+export class TransferBatchDto {
+  @Type(() => Number) @IsInt()
+  fromWarehouseId!: number;
+
+  @Type(() => Number) @IsInt()
+  toWarehouseId!: number;
+
+  @IsOptional() @IsDateString()
+  date?: string;
+
+  @IsOptional() @IsString()
+  reason?: string;
+
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => TransferBatchItemDto)
+  items!: TransferBatchItemDto[];
+}
+
 export class SerialListQuery extends PageQuery {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(5000)
+  override limit = 1000;
+
   @IsOptional() @IsString()
   sn?: string;
 
@@ -100,6 +142,40 @@ export class CreateSerialBatchDto {
   warrantyEndsAt?: string;
 
   @IsOptional() @IsString()
+  note?: string;
+}
+
+export class AddNonSerialStockDto {
+  @Type(() => Number) @IsInt({ message: "Produk wajib dipilih" })
+  productId!: number;
+
+  @IsOptional() @Type(() => Number) @IsInt({ message: "Gudang tidak valid" })
+  warehouseId?: number;
+
+  @Type(() => Number) @IsInt({ message: "Jumlah qty harus bilangan bulat" }) @Min(1, { message: "Jumlah qty minimal 1" })
+  qty!: number;
+
+  @IsOptional() @Type(() => Number) @IsNumber({}, { message: "Harga modal harus berupa angka" }) @Min(0, { message: "Harga modal tidak boleh negatif" })
+  unitCost?: number;
+
+  @IsOptional() @IsString()
+  note?: string;
+}
+
+export class CheckSerialDuplicatesDto {
+  @IsArray({ message: "Daftar serial number harus berupa array" })
+  @ArrayMaxSize(500, { message: "Maksimal 500 serial number per pengecekan" })
+  @IsString({ each: true, message: "Setiap serial number harus berupa teks" })
+  serials!: string[];
+}
+
+export class UpdateSerialDto {
+  @IsString({ message: "Serial number harus berupa teks" })
+  @MinLength(1, { message: "Serial number wajib diisi" })
+  sn!: string;
+
+  @IsOptional()
+  @IsString()
   note?: string;
 }
 
@@ -256,6 +332,16 @@ export class DamageCreateDto {
   @IsOptional() @IsString()
   description?: string;
 
+  /** Jenis laporan (pengganti tag "[RETUR-PEMBELIAN]" / "[RETUR-PENJUALAN]" di deskripsi). */
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === "string" ? value.trim().toUpperCase().replace(/[\s-]/g, "_") : value))
+  @IsIn(["KERUSAKAN", "RETUR_PENJUALAN", "RETUR_PEMBELIAN"])
+  category?: "KERUSAKAN" | "RETUR_PENJUALAN" | "RETUR_PEMBELIAN";
+
+  /** PO supplier asal retur pembelian (pengganti tag "[PO: ...]"). */
+  @IsOptional() @Type(() => Number) @IsInt()
+  supplierPoId?: number;
+
   @IsOptional() @Type(() => Number) @IsInt()
   fileId?: number;
 
@@ -324,4 +410,68 @@ export class DamageReplaceDto {
 
   @IsOptional() @IsDateString()
   warrantyEndsAt?: string;
+}
+
+export class ValuateMovementDto {
+  @Type(() => Number)
+  @IsNumber({}, { message: "Harga modal per unit harus berupa angka" })
+  @Min(1, { message: "Harga modal per unit harus lebih dari 0" })
+  unitCost!: number;
+
+  @IsOptional()
+  @IsIn(["EQUITY_INITIAL", "ADJUSTMENT", "GRNI"], {
+    message: "Akun lawan harus salah satu dari: EQUITY_INITIAL, ADJUSTMENT, GRNI",
+  })
+  contraMode?: "EQUITY_INITIAL" | "ADJUSTMENT" | "GRNI";
+
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+const toBool = ({ value }: { value: unknown }) =>
+  value === true || value === "true" || value === "1" || value === 1;
+
+export class StockExportPdfQuery {
+  @IsOptional() @Type(() => Number) @IsInt()
+  warehouseId?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt()
+  categoryId?: number;
+
+  @IsOptional() @IsIn(["all", "sn", "non-sn"])
+  itemType?: "all" | "sn" | "non-sn";
+
+  @IsOptional() @Transform(toBool)
+  lowStockOnly?: boolean;
+
+  @IsOptional() @Transform(toBool)
+  includeZeroStock?: boolean;
+
+  @IsOptional() @Transform(toBool)
+  includeSerials?: boolean;
+
+  @IsOptional() @Transform(toBool)
+  includeValuation?: boolean;
+
+  @IsOptional() @IsString()
+  q?: string;
+
+  @IsOptional() @IsString()
+  printedByName?: string;
+
+  @IsOptional() @IsString()
+  preparedByName?: string;
+
+  @IsOptional() @IsString()
+  preparedByTitle?: string;
+
+  @IsOptional() @IsString()
+  approvedByName?: string;
+
+  @IsOptional() @IsString()
+  approvedByTitle?: string;
+
+  @IsOptional() @IsString()
+  signCity?: string;
 }

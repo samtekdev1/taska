@@ -1,21 +1,58 @@
 import * as React from "react";
 import { Platform } from "react-native";
 import { colorScheme } from "nativewind";
-import { useRouter } from "expo-router";
-import { MODULES, ROLE_LABEL, NAV_BY_ROLE, CAN_APPROVE, type Notif, type Row, type User, type Role } from "@/constants/modules";
-import { NotifPopupHost, ToastHost, type NotifPopupItem, type ToastItem } from "@/components/taska/toast";
+import { usePathname, useRouter } from "expo-router";
+import {
+  MODULES,
+  ROLE_LABEL,
+  NAV_BY_ROLE,
+  CAN_APPROVE,
+  DEFAULT_COMPANY_PROFILE,
+  DEFAULT_SYSTEM_ROLES,
+  setClientDynamicRoles,
+  getClientDynamicRoles,
+  canUserApprove,
+  hasUserPermission,
+  type ActionCode,
+  type Notif,
+  type Row,
+  type User,
+  type Role,
+  type RoleDef,
+  type CompanyProfile,
+} from "@/constants/modules";
+import { NotifPopupHost, ToastHost, type NotifPopupItem, type ToastItem } from "@/components/akuntra/toast";
 import { api, getAccess, setTokens, clearTokens, hydrateTokens, isNetworkError } from "@/services/api";
 import { connectSocket, type WsDataChange, type WsNotification } from "@/services/socket";
 import {
   JENIS_LABEL,
   ensureNotifPermission,
+  registerExpoPushToken,
+  unregisterExpoPushToken,
   initWebNotificationRuntime,
   playNotificationSound,
   showSystemNotification,
   syncServiceWorkerAuth,
 } from "@/services/notify";
 import { setThemePalette } from "@/tokens";
-import { formatAuditAction } from "@/lib/audit-format";
+import {
+  getStorageItemWithMigration,
+  hydrateAppStorage,
+  removeStorageItem,
+  setStorageItem,
+} from "@/lib/storage";
+import {
+  CORE_ONLY_ENTITLEMENTS,
+  DEFAULT_ENTITLEMENTS,
+  isClientModuleEnabled,
+  isPackageEnabled as checkPackageEnabled,
+  isBridgeEnabled as checkBridgeEnabled,
+  setClientEntitlements,
+  type BridgeKey,
+  type EntitlementsSnapshot,
+  type PackageKey,
+} from "@/lib/entitlements";
+import { formatAuditAction, isHttpAuditAction } from "@/lib/audit-format";
 import {
   PATHS, adaptRows, adaptApprovalList, adaptNotifList, adaptRow, normalizeNotifHref,
   apiUserToRow, buildCreateBody, buildPatchBody, buildStatusBody, statusEnumFor,
@@ -45,6 +82,7 @@ export type DB = {
   lostReasons: Row[];
   expenseCategories: Row[];
   costCenters: Row[];
+  dealTypes: Row[];
   followups: Row[];
   issueReports: Row[];
   opname: Row[];
@@ -55,6 +93,42 @@ export type DB = {
   reservations: Row[];
   [k: string]: Row[] | any;
 };
+
+/**
+ * Log otomatis ("POST /api/...") disembunyikan bila dalam 3 menit ada log bernama jelas
+ * (mis. BUAT_REQUEST_BARANG / UBAH_STATUS_REQUEST) — supaya riwayat tidak dobel.
+ */
+function dropDuplicateHttpLogs<T>(logs: T[], actionOf: (l: T) => unknown, timeOf: (l: T) => unknown): T[] {
+  const named = logs
+    .filter((l) => !isHttpAuditAction(actionOf(l) as string))
+    .map((l) => new Date(String(timeOf(l) ?? "")).getTime())
+    .filter((t) => !Number.isNaN(t));
+  return logs.filter((l) => {
+    if (!isHttpAuditAction(actionOf(l) as string)) return true;
+    const t = new Date(String(timeOf(l) ?? "")).getTime();
+    if (Number.isNaN(t)) return true;
+    return !named.some((n) => Math.abs(n - t) <= 3 * 60 * 1000);
+  });
+}
+
+/**
+ * Catatan lokal (pushHistory) hanya penanda sementara sampai log server dimuat.
+ * Dibuang bila server sudah punya log; disimpan hanya bila lebih baru dari log server terakhir
+ * (mis. aksi saat offline yang belum tercatat di server).
+ */
+function dropLocalCoveredByServer<T extends { id: string; when: string }>(items: T[]): T[] {
+  const serverTimes = items
+    .filter((x) => String(x.id).startsWith("al-"))
+    .map((x) => new Date(x.when).getTime())
+    .filter((t) => !Number.isNaN(t));
+  if (!serverTimes.length) return items;
+  const newest = Math.max(...serverTimes);
+  return items.filter((x) => {
+    if (String(x.id).startsWith("al-") || x.id === "d1") return true;
+    const t = new Date(x.when).getTime();
+    return !Number.isNaN(t) && t > newest + 3 * 60 * 1000;
+  });
+}
 
 export type HistoryItem = { id: string; who: string; what: string; when: string };
 
@@ -70,11 +144,35 @@ export type OfflineQueueItem = {
   createdAt: string;
 };
 
-const STORAGE_QUEUE_KEY = "taska.offline.queue.v1";
-const STORAGE_CACHE_DB_KEY = "taska.offline.db.v1";
-const STORAGE_CACHE_USER_KEY = "taska.offline.user.v1";
-const STORAGE_CACHE_HIST_KEY = "taska.offline.hist.v1";
-const STORAGE_CACHE_APPROVALS_KEY = "taska.offline.approvals.v1";
+const STORAGE_QUEUE_KEY = "akuntra.offline.queue.v1";
+const STORAGE_CACHE_DB_KEY = "akuntra.offline.db.v1";
+const STORAGE_CACHE_USER_KEY = "akuntra.offline.user.v1";
+const STORAGE_CACHE_HIST_KEY = "akuntra.offline.hist.v1";
+const STORAGE_CACHE_APPROVALS_KEY = "akuntra.offline.approvals.v1";
+const STORAGE_CACHE_COMPANY_KEY = "akuntra.offline.company.v1";
+const STORAGE_CACHE_DOC_FORMATS_KEY = "akuntra.offline.docFormats.v1";
+const STORAGE_CACHE_ROLES_KEY = "akuntra.offline.roles.v1";
+const STORAGE_CACHE_ENTITLEMENTS_KEY = "akuntra.offline.entitlements.v1";
+
+let cacheDbTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleCacheDbWrite(next: DB) {
+  if (cacheDbTimer) clearTimeout(cacheDbTimer);
+  cacheDbTimer = setTimeout(() => {
+    cacheDbTimer = null;
+    writeStorageJson(STORAGE_CACHE_DB_KEY, next);
+  }, 1500);
+}
+
+const STORAGE_KEY_MAP: Record<string, string> = {
+  [STORAGE_QUEUE_KEY]: "taska.offline.queue.v1",
+  [STORAGE_CACHE_DB_KEY]: "taska.offline.db.v1",
+  [STORAGE_CACHE_USER_KEY]: "taska.offline.user.v1",
+  [STORAGE_CACHE_HIST_KEY]: "taska.offline.hist.v1",
+  [STORAGE_CACHE_APPROVALS_KEY]: "taska.offline.approvals.v1",
+  [STORAGE_CACHE_COMPANY_KEY]: "taska.offline.company.v1",
+  [STORAGE_CACHE_DOC_FORMATS_KEY]: "taska.offline.docFormats.v1",
+  [STORAGE_CACHE_ROLES_KEY]: "taska.offline.roles.v1",
+};
 
 const FIELD_LABELS: Record<string, string> = {
   nama: "Nama",
@@ -138,34 +236,40 @@ function formatFieldVal(val: any): string {
 }
 
 function readStorageJson<T>(key: string, fallback: T): T {
-  if (typeof window !== "undefined" && typeof window.localStorage !== "undefined") {
-    try {
-      const raw = window.localStorage.getItem(key);
-      if (raw) return JSON.parse(raw) as T;
-    } catch {}
-  }
+  try {
+    const raw = getStorageItemWithMigration(key, STORAGE_KEY_MAP[key]);
+    if (raw) return JSON.parse(raw) as T;
+  } catch {}
   return fallback;
 }
 
 function writeStorageJson(key: string, val: unknown) {
-  if (typeof window !== "undefined" && typeof window.localStorage !== "undefined") {
-    try {
-      if (val === null || val === undefined) window.localStorage.removeItem(key);
-      else window.localStorage.setItem(key, JSON.stringify(val));
-    } catch {}
-  }
+  try {
+    if (val === null || val === undefined) removeStorageItem(key);
+    else setStorageItem(key, JSON.stringify(val));
+  } catch {}
 }
 
 type Ctx = {
   user: User | null;
+  /** Boleh melakukan aksi pada modul ini? */
+  can: (navKey: string, action?: ActionCode) => boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => void;
-  updateProfile: (patch: { name?: string; phone?: string; avatarFileId?: number; avatarUrl?: string }) => Promise<void>;
+  updateProfile: (patch: {
+    name?: string;
+    phone?: string;
+    bankName?: string;
+    bankAccountNo?: string;
+    bankAccountName?: string;
+    avatarFileId?: number;
+    avatarUrl?: string;
+  }) => Promise<void>;
   data: DB;
   addRow: (module: string, row: Record<string, any>) => Promise<Row | null>;
   deleteRow: (module: string, id: string) => Promise<boolean>;
-  patchRow: (module: string, id: string, patch: Record<string, any>) => Promise<void>;
-  setStatus: (module: string, id: string, status: string, note?: string, extra?: Record<string, any>) => Promise<void>;
+  patchRow: (module: string, id: string, patch: Record<string, any>) => Promise<boolean>;
+  setStatus: (module: string, id: string, status: string, note?: string, extra?: Record<string, any>) => Promise<boolean>;
   createQuotationFromLead: (lead: Row, extra?: { items?: any[]; fileUploaded?: boolean; status?: string }) => Promise<Row | null>;
   history: (module: string, id: string) => HistoryItem[];
   pushHistory: (module: string, id: string, what: string) => void;
@@ -187,6 +291,17 @@ type Ctx = {
   hydrated: boolean;
   theme: "dark" | "light";
   toggleTheme: () => void;
+  companyProfile: CompanyProfile;
+  updateCompanyProfile: (patch: Partial<CompanyProfile>) => Promise<CompanyProfile | null>;
+  docFormats: Record<string, string>;
+  updateDocFormats: (formats: Record<string, string>) => Promise<Record<string, string> | null>;
+  roles: RoleDef[];
+  saveRole: (role: Partial<RoleDef> & { name: string }, isEdit?: boolean) => Promise<RoleDef[] | null>;
+  deleteRole: (code: string) => Promise<RoleDef[] | null>;
+  applyStandardRoles: (codes?: string[]) => Promise<RoleDef[] | null>;
+  entitlements: EntitlementsSnapshot;
+  isPackageEnabled: (pkg: PackageKey) => boolean;
+  isBridgeEnabled: (bridge: BridgeKey) => boolean;
 };
 
 const AppContext = React.createContext<Ctx | null>(null);
@@ -196,44 +311,124 @@ const emptyDB = (): DB => ({
   projects: [], tasks: [], "purchase-requests": [], "supplier-pos": [],
   receiving: [], "delivery-notes": [], expenses: [], "damage-reports": [],
   customers: [], suppliers: [], warehouses: [], products: [],
-  productCategories: [], leadSources: [], lostReasons: [], expenseCategories: [], costCenters: [],
+  productCategories: [], leadSources: [], lostReasons: [], expenseCategories: [], costCenters: [], dealTypes: [],
   followups: [], issueReports: [], opname: [], users: [], "audit-log": [],
   serials: [], movements: [], reservations: [], invoiceIn: [], "poc-reports": [],
-  "visit-reports": [], "visit-activity-types": [],
+  "visit-reports": [], "visit-activity-types": [], "maintenance-reports": [],
 });
 
-/** Modul yang diambil dari backend saat load. Beberapa dibuat lazily (tasks, stock) karena mahal. */
+/** Modul yang diambil per halaman aktif agar tidak memanggil seluruh 28 endpoint sekaligus saat refresh/pindah halaman. */
+const ROUTE_MODULES_BY_SEGMENT: Record<string, readonly string[]> = {
+  dashboard: [
+    "users", "customers", "suppliers",
+    "leads", "quotations", "surveys", "po-client", "invoices", "projects", "tasks",
+    "purchase-requests", "supplier-pos", "receiving", "delivery-notes", "expenses",
+    "damage-reports", "products", "serials", "warehouses", "opname", "poc-reports", "visit-reports", "maintenance-reports",
+  ],
+  calendar: [
+    "users", "customers", "suppliers",
+    "surveys", "projects", "tasks", "poc-reports", "visit-reports", "maintenance-reports",
+    "invoices", "supplier-pos", "delivery-notes", "followups", "leads",
+  ],
+  approvals: [
+    "quotations", "surveys", "purchase-requests", "supplier-pos",
+    "receiving", "delivery-notes", "expenses", "opname",
+  ],
+  leads: ["leads", "quotations", "customers", "leadSources", "dealTypes", "lostReasons", "followups", "users", "surveys", "projects", "po-client"],
+  quotations: ["quotations", "leads", "customers", "products", "serials", "projects", "po-client", "invoices"],
+  surveys: ["surveys", "leads", "projects", "customers", "users", "expenses"],
+  "poc-reports": ["poc-reports", "projects", "leads", "customers", "users", "products"],
+  "visit-reports": ["visit-reports", "visit-activity-types", "projects", "leads", "customers", "users"],
+  "maintenance-reports": ["maintenance-reports", "projects", "leads", "customers", "users"],
+  customers: ["customers"],
+  projects: [
+    "projects", "tasks", "leads", "quotations", "po-client", "invoices", "invoiceIn",
+    "purchase-requests", "supplier-pos", "expenses", "delivery-notes", "products",
+    "serials", "customers", "users", "surveys", "poc-reports", "visit-reports", "maintenance-reports",
+  ],
+  tasks: ["tasks", "projects", "users"],
+  "purchase-requests": ["purchase-requests", "projects", "products", "serials", "suppliers", "supplier-pos", "expenses", "warehouses", "invoiceIn"],
+  "supplier-pos": ["supplier-pos", "purchase-requests", "suppliers", "po-client", "receiving", "invoiceIn", "products", "serials", "warehouses", "projects", "expenses"],
+  shipments: ["supplier-pos", "receiving", "suppliers", "warehouses"],
+  receiving: ["receiving", "supplier-pos", "warehouses", "products", "serials", "movements"],
+  stock: ["products", "serials", "movements", "reservations", "warehouses", "productCategories", "suppliers", "projects"],
+  opname: ["opname", "warehouses", "products", "serials"],
+  "delivery-notes": ["delivery-notes", "projects", "products", "serials", "warehouses", "invoices", "po-client", "customers"],
+  "po-client": ["po-client", "quotations", "leads", "customers", "projects", "invoices", "products", "serials", "supplier-pos"],
+  invoices: ["invoices", "invoiceIn", "po-client", "quotations", "projects", "customers", "products", "serials", "damage-reports", "delivery-notes", "supplier-pos"],
+  expenses: ["expenses", "projects", "surveys", "expenseCategories", "costCenters", "users", "poc-reports", "visit-reports", "maintenance-reports"],
+  accounting: ["invoices", "invoiceIn", "expenses", "supplier-pos", "po-client", "projects", "payrollSlips"],
+  "damage-reports": ["damage-reports", "products", "serials", "warehouses", "suppliers", "customers", "invoices", "supplier-pos", "receiving"],
+  reports: ["leads", "quotations", "po-client", "invoices", "invoiceIn", "projects", "purchase-requests", "supplier-pos", "expenses", "products", "customers", "suppliers", "users"],
+  hr: ["users", "payrollSlips", "expenses"],
+  "master-data": ["customers", "suppliers", "warehouses", "products", "productCategories", "leadSources", "dealTypes", "lostReasons", "expenseCategories", "costCenters", "visit-activity-types"],
+  users: ["users", "warehouses"],
+  archive: ["leads", "quotations", "po-client", "invoices", "projects", "surveys", "purchase-requests", "supplier-pos", "receiving", "delivery-notes", "expenses", "damage-reports", "poc-reports", "visit-reports", "maintenance-reports"],
+  "audit-log": ["audit-log", "users"],
+};
+
+function getModulesForPath(pathname?: string): readonly string[] | undefined {
+  const raw =
+    pathname ||
+    (Platform.OS === "web" && typeof window !== "undefined" ? window.location?.pathname : "") ||
+    "";
+  const seg = raw.split("/").filter(Boolean)[0] || "";
+  if (!seg || seg === "login") return undefined;
+  return ROUTE_MODULES_BY_SEGMENT[seg];
+}
 const EAGER_MODULES = [
   "tasks", "leads", "quotations", "surveys", "po-client", "invoices", "projects",
   "purchase-requests", "supplier-pos", "receiving", "delivery-notes", "expenses",
   "damage-reports", "customers", "suppliers", "warehouses", "products",
-  "productCategories", "leadSources", "lostReasons", "expenseCategories", "costCenters",
+  "productCategories", "leadSources", "dealTypes", "lostReasons", "expenseCategories", "costCenters",
   "opname", "users", "audit-log", "serials", "movements", "reservations", "followups", "invoiceIn",
-  "poc-reports", "visit-reports", "visit-activity-types",
+  "poc-reports", "visit-reports", "maintenance-reports", "visit-activity-types", "payrollSlips",
 ] as const;
 
-async function fetchList(module: string): Promise<Row[]> {
+async function fetchListOrNull(module: string): Promise<Row[] | null> {
   const path = PATHS[module];
   if (!path) return [];
+  if (module === "payrollSlips") {
+    try {
+      const res = await api<any[]>("GET", "/hr/payroll/slips");
+      if (Array.isArray(res)) return res as unknown as Row[];
+      if ((res as any)?.items && Array.isArray((res as any).items)) return (res as any).items as unknown as Row[];
+      return [];
+    } catch {
+      return null;
+    }
+  }
   try {
-    const res = await api<Page<any>>("GET", `${path}?limit=200`);
-    const rows = adaptRows(module, res.items);
+    const limit = module === "serials" ? 1000 : 200;
+    const res = await api<any>("GET", `${path}?limit=${limit}`);
+    const rawItems = Array.isArray(res) ? res : (res?.items ?? res?.data ?? []);
+    const rows = adaptRows(module, rawItems);
     if (rows.length > 0 || (module !== "users" && module !== "tasks")) return rows;
-  } catch {}
+  } catch {
+    if (module !== "users" && module !== "tasks") return null;
+  }
   if (module === "tasks") {
     try {
       const pRes = await api<Page<any>>("GET", "/projects?limit=200");
       const projects = adaptRows("projects", pRes.items);
       return await fetchTasks(projects);
-    } catch {}
+    } catch {
+      return null;
+    }
   }
   if (module === "users") {
     try {
       const opts = await api<any[]>("GET", "/users/options");
       return adaptRows("users", Array.isArray(opts) ? opts : []);
-    } catch {}
+    } catch {
+      return null;
+    }
   }
   return [];
+}
+
+async function fetchList(module: string): Promise<Row[]> {
+  return (await fetchListOrNull(module)) ?? [];
 }
 
 async function fetchTasks(projects: Row[]): Promise<Row[]> {
@@ -250,16 +445,14 @@ async function fetchTasks(projects: Row[]): Promise<Row[]> {
 }
 
 function readInitialTheme(): "dark" | "light" {
-  if (Platform.OS === "web" && typeof window !== "undefined") {
-    try {
-      const saved = window.localStorage.getItem("taska.theme");
-      if (saved === "light" || saved === "dark") return saved;
-    } catch {}
-  }
+  try {
+    const saved = getStorageItemWithMigration("akuntra.theme", "taska.theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {}
   return "dark";
 }
 
-function applyDomTheme(mode: "dark" | "light") {
+function applyDomTheme(mode: "dark" | "light", persist = false) {
   setThemePalette(mode);
   if (Platform.OS !== "web" || typeof window !== "undefined") {
     try {
@@ -269,9 +462,9 @@ function applyDomTheme(mode: "dark" | "light") {
   if (Platform.OS === "web" && typeof document !== "undefined") {
     document.documentElement.classList.toggle("dark", mode === "dark");
     document.documentElement.classList.toggle("light", mode === "light");
-    try {
-      window.localStorage.setItem("taska.theme", mode);
-    } catch {}
+  }
+  if (persist) {
+    setStorageItem("akuntra.theme", mode);
   }
 }
 
@@ -297,6 +490,30 @@ function overlayPendingAdds(base: DB, queue: OfflineQueueItem[]): DB {
   return copy;
 }
 
+/** Ambil seluruh halaman /stock/summary agar saldo gudang ke-2 dst. tidak terpotong batas limit=200. */
+async function fetchAllStockSummary(): Promise<any[] | null> {
+  try {
+    const pageSize = 200;
+    const first = await api<Page<any>>("GET", `/stock/summary?page=1&limit=${pageSize}`);
+    const items = Array.isArray(first?.items) ? [...first.items] : [];
+    const total = Number(first?.total ?? items.length);
+    if (total > items.length) {
+      const totalPages = Math.min(25, Math.ceil(total / pageSize));
+      const rest = await Promise.all(
+        Array.from({ length: totalPages - 1 }, (_, i) =>
+          api<Page<any>>("GET", `/stock/summary?page=${i + 2}&limit=${pageSize}`).catch(() => null),
+        ),
+      );
+      for (const r of rest) {
+        if (Array.isArray(r?.items)) items.push(...r.items);
+      }
+    }
+    return items;
+  } catch {
+    return null;
+  }
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = React.useState<"dark" | "light">(() => {
     const initial = readInitialTheme();
@@ -315,12 +532,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [approvals, setApprovals] = React.useState<ApprovalRow[]>(() =>
     readStorageJson<ApprovalRow[]>(STORAGE_CACHE_APPROVALS_KEY, [])
   );
+  const [companyProfile, setCompanyProfile] = React.useState<CompanyProfile>(() =>
+    readStorageJson<CompanyProfile>(STORAGE_CACHE_COMPANY_KEY, DEFAULT_COMPANY_PROFILE)
+  );
+  const [docFormats, setDocFormats] = React.useState<Record<string, string>>(() =>
+    readStorageJson<Record<string, string>>(STORAGE_CACHE_DOC_FORMATS_KEY, {})
+  );
+  const [roles, setRoles] = React.useState<RoleDef[]>(() => {
+    const cached = readStorageJson<RoleDef[]>(STORAGE_CACHE_ROLES_KEY, []);
+    if (Array.isArray(cached) && cached.length > 0) {
+      setClientDynamicRoles(cached);
+      return getClientDynamicRoles();
+    }
+    setClientDynamicRoles(DEFAULT_SYSTEM_ROLES);
+    return DEFAULT_SYSTEM_ROLES;
+  });
+  const can = React.useCallback(
+    (navKey: string, action: ActionCode = "L") => hasUserPermission(user, navKey, action),
+    [user, roles]
+  );
   const [notifs, setNotifs] = React.useState<Notif[]>([]);
   const [toasts, setToasts] = React.useState<ToastItem[]>([]);
   const [notifPopups, setNotifPopups] = React.useState<NotifPopupItem[]>([]);
   const seenNotifIdsRef = React.useRef<Set<string>>(new Set());
   const notifHydratedRef = React.useRef<boolean>(false);
+  const fetchedModulesRef = React.useRef<Set<string>>(new Set());
+  const settingsLoadedRef = React.useRef<boolean>(false);
   const router = useRouter();
+  const pathname = usePathname();
   const [offline, setOffline] = React.useState<boolean>(() => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
     return false;
@@ -329,6 +568,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     readStorageJson<OfflineQueueItem[]>(STORAGE_QUEUE_KEY, []),
   );
   const [hydrated, setHydrated] = React.useState(false);
+  const [entitlements, setEntitlements] = React.useState<EntitlementsSnapshot>(() => {
+    const cached = readStorageJson<EntitlementsSnapshot | null>(STORAGE_CACHE_ENTITLEMENTS_KEY, null);
+    const initial = cached && Array.isArray(cached.enabledPackages) ? cached : CORE_ONLY_ENTITLEMENTS;
+    setClientEntitlements(initial);
+    return initial;
+  });
+  const entitlementsLoadedRef = React.useRef<boolean>(false);
   const seq = React.useRef(100);
   const syncingRef = React.useRef(false);
 
@@ -348,7 +594,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const toggleTheme = React.useCallback(() => {
     setThemeState((prev) => {
       const next = prev === "dark" ? "light" : "dark";
-      applyDomTheme(next);
+      applyDomTheme(next, true);
       return next;
     });
   }, []);
@@ -380,7 +626,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       playNotificationSound();
       pushNotifPopup(notif, customTitle);
       void showSystemNotification({
-        title: customTitle || JENIS_LABEL[notif.jenis] || "Taska Mini ERP",
+        title: customTitle || JENIS_LABEL[notif.jenis] || "Akuntra Mini ERP",
         body: notif.teks,
         notif,
         onlyWhenBackground: true,
@@ -397,18 +643,55 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const loadAll = React.useCallback(async (targetModules?: readonly string[], targetUser?: User | null) => {
     const activeUser = targetUser ?? userRef.current;
     const role = (activeUser?.role || "").toLowerCase() as Role;
-    const navItems = role && NAV_BY_ROLE[role] ? NAV_BY_ROLE[role] : [];
-    const roleModuleKeys = new Set(navItems.map((n) => n.key));
+
+    // Muat entitlements lebih dulu saat sesi baru / belum terverifikasi dari server (fail-closed + cache lokal).
+    const needSettings = !settingsLoadedRef.current;
+    if (needSettings || !entitlementsLoadedRef.current) {
+      try {
+        const entRes = await api<EntitlementsSnapshot>("GET", "/entitlements");
+        if (entRes && Array.isArray(entRes.enabledPackages)) {
+          setClientEntitlements(entRes);
+          setEntitlements(entRes);
+          writeStorageJson(STORAGE_CACHE_ENTITLEMENTS_KEY, entRes);
+          entitlementsLoadedRef.current = true;
+        }
+      } catch (err: any) {
+        const msg = String(err?.message ?? "");
+        const status = Number(err?.status ?? err?.statusCode ?? 0);
+        // Hanya fallback ke "all" jika server adalah versi lama yang memang mengembalikan HTTP 404.
+        // Jika API sedang down / offline (network error / 5xx), tetap pertahankan cache terakhir atau fail-closed (core saja).
+        if (status === 404 || /404|Cannot GET \/api\/entitlements/i.test(msg)) {
+          setClientEntitlements(DEFAULT_ENTITLEMENTS);
+          setEntitlements(DEFAULT_ENTITLEMENTS);
+          entitlementsLoadedRef.current = true;
+        }
+      }
+    }
 
     const modulesToFetch = (targetModules ?? EAGER_MODULES).filter((m) => {
       if (m === "audit-log" && role !== "super_admin" && role !== "admin" && role !== "bos") return false;
+      if (["serials", "movements", "reservations"].includes(m) && !checkPackageEnabled("supply_chain")) return false;
+      if (["invoiceIn", "payrollSlips"].includes(m)) {
+        return m === "invoiceIn" ? checkPackageEnabled("finance") : checkPackageEnabled("hr");
+      }
+      if (!isClientModuleEnabled(m)) return false;
       return true;
     });
 
-    const isApprover = role && CAN_APPROVE.includes(role);
+    const isApprover = canUserApprove(activeUser);
+    const needStockSummary =
+      checkPackageEnabled("supply_chain") &&
+      (!targetModules ||
+        targetModules.some((m) => ["stock", "products", "serials", "warehouses", "opname", "invoices", "quotations", "projects"].includes(m)));
 
-    const [pairs, notifRes, appr, stockRes] = await Promise.all([
-      Promise.all(modulesToFetch.map(async (m) => [m, await fetchList(m)] as const)),
+    const [pairs, notifRes, appr, stockRes, companyRes, docFmtRes, rolesRes] = await Promise.all([
+      Promise.all(
+        modulesToFetch.map(async (m) => {
+          const rows = await fetchList(m);
+          fetchedModulesRef.current.add(m);
+          return [m, rows] as const;
+        }),
+      ),
       (async () => {
         try {
           return await api<Page<any>>("GET", "/notifications?limit=50");
@@ -417,29 +700,71 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       })(),
       (async () => {
-        if (!isApprover) return [] as ApprovalRow[];
+        if (!isApprover) return null;
+        if (targetModules && !targetModules.some((m) => ["approvals", "quotations", "surveys", "purchase-requests", "supplier-pos", "receiving", "delivery-notes", "expenses", "opname"].includes(m))) {
+          return null;
+        }
         try {
           const r = await api<{ items: any[] }>("GET", "/approvals?limit=100");
           return adaptApprovalList(r.items);
         } catch {
-          return [] as ApprovalRow[];
+          return null;
         }
       })(),
       (async () => {
+        if (!needStockSummary) return null;
+        return fetchAllStockSummary();
+      })(),
+      (async () => {
+        if (!needSettings) return null;
         try {
-          return await api<Page<any>>("GET", "/stock/summary?limit=200");
+          return await api<CompanyProfile>("GET", "/settings/company");
+        } catch {
+          return null;
+        }
+      })(),
+      (async () => {
+        if (!needSettings) return null;
+        try {
+          return await api<Record<string, string>>("GET", "/settings/doc-formats");
+        } catch {
+          return null;
+        }
+      })(),
+      (async () => {
+        if (!needSettings) return null;
+        try {
+          return await api<RoleDef[]>("GET", "/settings/roles");
         } catch {
           return null;
         }
       })(),
     ]);
 
+    if (companyRes || docFmtRes || rolesRes) {
+      settingsLoadedRef.current = true;
+    }
+
+    if (companyRes) {
+      setCompanyProfile(companyRes);
+      writeStorageJson(STORAGE_CACHE_COMPANY_KEY, companyRes);
+    }
+    if (docFmtRes) {
+      setDocFormats(docFmtRes);
+      writeStorageJson(STORAGE_CACHE_DOC_FORMATS_KEY, docFmtRes);
+    }
+    if (rolesRes && Array.isArray(rolesRes)) {
+      setClientDynamicRoles(rolesRes);
+      setRoles(rolesRes);
+      writeStorageJson(STORAGE_CACHE_ROLES_KEY, rolesRes);
+    }
+
     let withOfflineResult: DB | null = null;
     setData((prev) => {
       const next = { ...prev };
       for (const [m, rows] of pairs) (next as any)[m] = rows;
-      if (stockRes?.items) next.stockSummary = stockRes.items;
-      writeStorageJson(STORAGE_CACHE_DB_KEY, next);
+      if (stockRes) next.stockSummary = stockRes;
+      scheduleCacheDbWrite(next);
       withOfflineResult = overlayPendingAdds(next, offlineQueueRef.current);
       return withOfflineResult;
     });
@@ -469,18 +794,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setUser(u);
       writeStorageJson(STORAGE_CACHE_USER_KEY, u);
       setOffline(false);
-      await loadAll(undefined, u);
+      fetchedModulesRef.current.clear();
+      settingsLoadedRef.current = false;
+      await loadAll(getModulesForPath(), u);
       // minta izin notifikasi saat masih dalam gestur tap login (iOS perlu gesture)
-      void ensureNotifPermission();
+      void ensureNotifPermission().then(() => registerExpoPushToken());
     },
     [loadAll],
   );
 
   const logout = React.useCallback(() => {
-    void clearTokens();
+    void unregisterExpoPushToken().finally(() => {
+      void clearTokens();
+    });
     writeStorageJson(STORAGE_CACHE_USER_KEY, null);
     writeStorageJson(STORAGE_CACHE_APPROVALS_KEY, []);
     seenNotifIdsRef.current.clear();
+    fetchedModulesRef.current.clear();
+    settingsLoadedRef.current = false;
     notifHydratedRef.current = false;
     setNotifPopups([]);
     syncServiceWorkerAuth([]);
@@ -491,11 +822,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const updateProfile = React.useCallback(
-    async (patch: { name?: string; phone?: string; avatarFileId?: number; avatarUrl?: string }) => {
+    async (patch: {
+      name?: string;
+      phone?: string;
+      bankName?: string;
+      bankAccountNo?: string;
+      bankAccountName?: string;
+      avatarFileId?: number;
+      avatarUrl?: string;
+    }) => {
       try {
         const updated = await api<ApiUser>("PATCH", "/auth/me", {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
           ...(patch.phone !== undefined ? { phone: patch.phone } : {}),
+          ...(patch.bankName !== undefined ? { bankName: patch.bankName } : {}),
+          ...(patch.bankAccountNo !== undefined ? { bankAccountNo: patch.bankAccountNo } : {}),
+          ...(patch.bankAccountName !== undefined ? { bankAccountName: patch.bankAccountName } : {}),
           ...(patch.avatarFileId !== undefined ? { avatarFileId: patch.avatarFileId } : {}),
         });
         const u = apiUserToRow(updated);
@@ -512,7 +854,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const reload = React.useCallback(async () => {
-    await loadAll();
+    await loadAll(getModulesForPath());
   }, [loadAll]);
 
   const refreshNotifs = React.useCallback(async () => {
@@ -546,7 +888,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     let alive = true;
     (async () => {
-      await hydrateTokens();
+      await Promise.all([hydrateTokens(), hydrateAppStorage()]);
+      if (!alive) return;
+      if (Platform.OS !== "web") {
+        const savedTheme = readInitialTheme();
+        setThemeState(savedTheme);
+        applyDomTheme(savedTheme);
+        const cachedQueue = readStorageJson<OfflineQueueItem[]>(STORAGE_QUEUE_KEY, []);
+        if (cachedQueue.length > 0) {
+          offlineQueueRef.current = cachedQueue;
+          setPendingQueue(cachedQueue);
+        }
+        const cachedDb = readStorageJson<DB | null>(STORAGE_CACHE_DB_KEY, null);
+        if (cachedDb || cachedQueue.length > 0) {
+          setData(overlayPendingAdds(cachedDb ?? emptyDB(), cachedQueue));
+        }
+        const cachedHist = readStorageJson<Record<string, HistoryItem[]>>(STORAGE_CACHE_HIST_KEY, {});
+        if (Object.keys(cachedHist).length > 0) setHist(cachedHist);
+        const cachedApprovals = readStorageJson<ApprovalRow[]>(STORAGE_CACHE_APPROVALS_KEY, []);
+        if (cachedApprovals.length > 0) setApprovals(cachedApprovals);
+        const cachedCompany = readStorageJson<CompanyProfile | null>(STORAGE_CACHE_COMPANY_KEY, null);
+        if (cachedCompany) setCompanyProfile({ ...DEFAULT_COMPANY_PROFILE, ...cachedCompany });
+        const cachedDocFormats = readStorageJson<Record<string, string>>(STORAGE_CACHE_DOC_FORMATS_KEY, {});
+        if (Object.keys(cachedDocFormats).length > 0) setDocFormats(cachedDocFormats);
+        const cachedRoles = readStorageJson<RoleDef[]>(STORAGE_CACHE_ROLES_KEY, []);
+        if (Array.isArray(cachedRoles) && cachedRoles.length > 0) {
+          setClientDynamicRoles(cachedRoles);
+          setRoles(getClientDynamicRoles());
+        }
+        const cachedEnt = readStorageJson<EntitlementsSnapshot | null>(STORAGE_CACHE_ENTITLEMENTS_KEY, null);
+        if (cachedEnt && Array.isArray(cachedEnt.enabledPackages)) {
+          setClientEntitlements(cachedEnt);
+          setEntitlements(cachedEnt);
+        }
+      }
       if (!getAccess()) {
         if (alive) {
           // Sesi sudah habis: jangan pakai user cache, paksa kembali ke login saat refresh.
@@ -564,8 +939,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setUser(u);
         writeStorageJson(STORAGE_CACHE_USER_KEY, u);
         setOffline(false);
-        await loadAll(undefined, u);
-        void ensureNotifPermission();
+        await loadAll(getModulesForPath(), u);
+        void ensureNotifPermission().then(() => registerExpoPushToken());
       } catch (err: any) {
         if (isNetworkError(err)) {
           // Server sedang mati/down, pertahankan sesi lokal & aktifkan mode offline
@@ -587,7 +962,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Browser online/offline event listener + auto-ping API ketika offline atau ada antrean
   React.useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (Platform.OS !== "web" || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
     const onBrowserOffline = () => setOffline(true);
     const onBrowserOnline = () => {
       void (async () => {
@@ -644,10 +1019,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let mounted = true;
 
     const refreshStockSummary = async () => {
-      try {
-        const res = await api<Page<any>>("GET", "/stock/summary?limit=200");
-        if (mounted) setData((d) => ({ ...d, stockSummary: res.items ?? [] }));
-      } catch {}
+      const items = await fetchAllStockSummary();
+      if (mounted && items) setData((d) => ({ ...d, stockSummary: items }));
     };
 
     const handleDataChange = async (c: WsDataChange) => {
@@ -732,7 +1105,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       try {
         const rawLogs = await api<any[]>("GET", `/audit-logs/entity/${module}/${id}`);
         if (!Array.isArray(rawLogs) || rawLogs.length === 0) return;
-        const items: HistoryItem[] = rawLogs.map((log: any) => ({
+        const items: HistoryItem[] = dropDuplicateHttpLogs(rawLogs, (l) => l.action, (l) => l.createdAt).map((log: any) => ({
           id: `al-${log.id}`,
           who: log.actorName || "Sistem",
           what: formatAuditAction(log.action, log.detail),
@@ -741,7 +1114,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const k = `${module}:${id}`;
         setHist((h) => {
           const localOnly = (h[k] ?? []).filter((x) => !String(x.id).startsWith("al-"));
-          const merged = [...items, ...localOnly].sort(
+          const merged = dropLocalCoveredByServer([...items, ...localOnly]).sort(
             (a, b) => new Date(b.when).getTime() - new Date(a.when).getTime()
           );
           const next = { ...h, [k]: merged };
@@ -754,27 +1127,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const refreshModule = React.useCallback(async (module: string) => {
+    fetchedModulesRef.current.add(module);
     if (module === "approvals") {
       await refreshApprovals();
       return [];
     }
     if (module === "tasks") {
+      fetchedModulesRef.current.add("projects");
       const projects = await fetchList("projects");
       const taskRows = await fetchTasks(projects);
       setData((d) => {
         const next = overlayPendingAdds({ ...d, projects, tasks: taskRows }, offlineQueueRef.current);
-        writeStorageJson(STORAGE_CACHE_DB_KEY, next);
+        scheduleCacheDbWrite(next);
         return next;
       });
       return taskRows;
     }
-    const rows = await fetchList(module);
+    const rows = await fetchListOrNull(module);
     let extraStock: any = undefined;
     if (module === "products" || module === "serials" || module === "stock" || module === "warehouses") {
-      try {
-        const sRes = await api<Page<any>>("GET", "/stock/summary?limit=200");
-        if (sRes?.items) extraStock = sRes.items;
-      } catch {}
+      const items = await fetchAllStockSummary();
+      if (items) extraStock = items;
     }
     if (
       ["quotations", "surveys", "purchase-requests", "supplier-pos", "receiving", "delivery-notes", "expenses", "opname"].includes(
@@ -783,21 +1156,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ) {
       void refreshApprovals();
     }
+    if (rows === null && !extraStock) {
+      return [];
+    }
     setData((d) => {
       const next = overlayPendingAdds({
         ...d,
-        [module]: rows,
+        ...(rows !== null ? { [module]: rows } : {}),
         ...(extraStock ? { stockSummary: extraStock } : {}),
       }, offlineQueueRef.current);
-      writeStorageJson(STORAGE_CACHE_DB_KEY, next);
+      scheduleCacheDbWrite(next);
       return next;
     });
-    return rows;
+    return rows ?? [];
   }, [refreshApprovals]);
 
   React.useEffect(() => {
     refreshModuleRef.current = refreshModule;
   }, [refreshModule]);
+
+  // Saat berpindah halaman (route), muat modul yang dibutuhkan halaman tersebut jika belum pernah dimuat di sesi ini
+  React.useEffect(() => {
+    if (!hydrated || !user || offline) return;
+    const needed = getModulesForPath(pathname);
+    if (!needed || needed.length === 0) return;
+    const missing = needed.filter((m) => !fetchedModulesRef.current.has(m));
+    if (missing.length > 0) {
+      for (const m of missing) fetchedModulesRef.current.add(m);
+      void loadAll(missing, user);
+    }
+  }, [pathname, hydrated, user, offline, loadAll]);
 
   const enqueueOfflineAdd = React.useCallback(
     (module: string, row: Record<string, any>): Row => {
@@ -890,7 +1278,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (module: string, row: Record<string, any>): Promise<Row | null> => {
       let path = PATHS[module];
       if (module === "tasks") {
-        const pid = row.projectId ?? data.projects.find((p) => p.nama === row.project)?.id ?? data.projects[0]?.id;
+        const pid = row.projectId ?? data.projects.find((p) => p.nama === row.project)?.id;
         if (!pid) {
           toast("Project belum dipilih untuk tugas ini", "danger");
           return null;
@@ -906,7 +1294,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const created = await api<any>("POST", path, body);
         const adapted = adaptRow(module, created);
         setData((d) => {
-          const next = { ...d, [module]: [adapted, ...(d[module] ?? [])] };
+          const prevList = (d[module] ?? []).filter((r: Row) => String(r.id) !== String(adapted.id));
+          let nextStockSummary = d.stockSummary;
+          if (module === "products" && Number(row.initialStock ?? 0) > 0 && row.warehouseId) {
+            const wh = (d.warehouses ?? []).find((w: Row) => String(w.id) === String(row.warehouseId));
+            const optimisticSummary = {
+              id: `${adapted.id}-${row.warehouseId}`,
+              productId: String(adapted.id),
+              sku: adapted.sku ?? "",
+              produk: adapted.nama ?? "",
+              warehouseId: String(row.warehouseId),
+              gudang: wh?.nama ?? "",
+              saldo: Number(row.initialStock),
+              satuan: adapted.satuan ?? "unit",
+            };
+            const prevSummary = (d.stockSummary ?? []).filter(
+              (s: any) => !(String(s.productId) === String(adapted.id) && String(s.warehouseId) === String(row.warehouseId)),
+            );
+            nextStockSummary = [optimisticSummary, ...prevSummary];
+          }
+          const next = {
+            ...d,
+            [module]: [adapted, ...prevList],
+            ...(nextStockSummary !== d.stockSummary ? { stockSummary: nextStockSummary } : {}),
+          };
           writeStorageJson(STORAGE_CACHE_DB_KEY, next);
           return next;
         });
@@ -915,7 +1326,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         void refreshModule(module);
         if (module === "leads") void refreshModule("quotations");
         if (module === "followups") void refreshModule("leads");
-        if (module === "invoices") void refreshModule("projects");
+        if (module === "invoices") {
+          void refreshModule("projects");
+          void refreshModule("po-client");
+        }
         return adapted;
       } catch (e: any) {
         if (isNetworkError(e)) {
@@ -957,9 +1371,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const patchRow = React.useCallback(
-    async (module: string, id: string, patch: Record<string, any>) => {
+    async (module: string, id: string, patch: Record<string, any>): Promise<boolean> => {
       const path = PATHS[module];
-      if (!path) return;
+      if (!path) return false;
       const existingRow = (data[module] as Row[] | undefined)?.find((r: any) => String(r.id) === String(id));
       if (existingRow) {
         const changedKeys = Object.keys(patch).filter((k) => {
@@ -999,7 +1413,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
       if (offline || String(id).startsWith("offline-")) {
         enqueueOfflinePatch(module, id, patch);
-        return;
+        return true;
       }
       try {
         const body = buildPatchBody(module, patch, data);
@@ -1008,13 +1422,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           await api("PATCH", `${path}/${id}`, body);
           await refreshModule(module);
         }
+        return true;
       } catch (e: any) {
         if (isNetworkError(e)) {
           setOffline(true);
           enqueueOfflinePatch(module, id, patch);
-          return;
+          return true;
         }
         toast(e?.message ?? "Gagal mengubah", "danger");
+        void refreshModule(module);
+        return false;
       }
     },
     [data, offline, enqueueOfflinePatch, pushHistory, refreshModule, toast],
@@ -1024,7 +1441,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (module: string, id: string, status: string, note?: string, extra?: Record<string, any>) => {
       const MASTER_MODULES = [
         "users", "customers", "suppliers", "warehouses", "products",
-        "productCategories", "leadSources", "lostReasons", "expenseCategories", "costCenters",
+        "productCategories", "leadSources", "dealTypes", "lostReasons", "expenseCategories", "costCenters",
       ];
 
       if (module === "invoices" && status === "Lunas") {
@@ -1036,6 +1453,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               amount: sisa,
               date: new Date().toISOString().slice(0, 10),
               method: "TRANSFER",
+              coaAccount: inv.coaAccount || "1000.02",
             });
           }
           await api("POST", `/invoices/${id}/status`, { status: "PAID", note });
@@ -1064,6 +1482,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const enumVal = statusEnumFor("supplier-pos", status);
         if (status === "Lunas" || enumVal === "LUNAS") {
           await api("POST", `/supplier-pos/${id}/status`, { status: "LUNAS", note });
+        } else if (status === "Sampai (Belum Lunas)" || enumVal === "SAMPAI_BELUM_LUNAS") {
+          await api("POST", `/supplier-pos/${id}/status`, { status: "SAMPAI_BELUM_LUNAS", note });
         } else if (["MENUNGGU_PERSETUJUAN", "DISETUJUI", "DITOLAK", "DIBATALKAN"].includes(enumVal)) {
           await api("POST", `/supplier-pos/${id}/status`, { status: enumVal, note });
         } else {
@@ -1106,8 +1526,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (item.module === "tasks") {
             const pid =
               item.payload.projectId ??
-              data.projects.find((p) => p.nama === item.payload.project)?.id ??
-              data.projects[0]?.id;
+              data.projects.find((p) => p.nama === item.payload.project)?.id;
             if (pid) path = `/projects/${pid}/tasks`;
           }
           if (!path && item.kind !== "status") continue;
@@ -1199,13 +1618,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const setStatus = React.useCallback(
-    async (module: string, id: string, status: string, note?: string, extra?: Record<string, any>) => {
+    async (module: string, id: string, status: string, note?: string, extra?: Record<string, any>): Promise<boolean> => {
       const def = MODULES[module];
       const key = def?.statusKey || "status";
 
       if (offline || String(id).startsWith("offline-")) {
         enqueueOfflineStatus(module, id, status, note);
-        return;
+        return true;
       }
 
       try {
@@ -1214,10 +1633,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (isNetworkError(e)) {
           setOffline(true);
           enqueueOfflineStatus(module, id, status, note);
-          return;
+          return true;
         }
         toast(e?.message ?? "Gagal mengubah status", "danger");
-        return;
+        return false;
       }
 
       // optimistik
@@ -1256,6 +1675,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               }
             }
             return r;
+          });
+        } else if (module === "supplier-pos") {
+          const isShipment = ["Di Supplier", "Dikirim", "Sampai", "Dalam Perjalanan"].includes(status);
+          updatedModuleList = updatedModuleList.map((r: any) => {
+            if (String(r.id) !== String(id)) return r;
+            const nextShipment = isShipment ? (status === "Dalam Perjalanan" ? "Dikirim" : status) : (r.pengiriman || "Di Supplier");
+            const nextDisplayStatus =
+              isShipment && nextShipment === "Sampai"
+                ? (r.paymentMethod !== "KAS" && !r.isPaid ? "Sampai (Belum Lunas)" : "Sampai")
+                : isShipment
+                ? nextShipment
+                : status;
+            return {
+              ...r,
+              [key]: nextDisplayStatus,
+              status: nextDisplayStatus,
+              ...(isShipment ? { pengiriman: nextShipment, shipmentStatus: statusEnumFor("supplier-pos", nextShipment) } : {}),
+              ...(extra ?? {}),
+            };
           });
         } else {
           updatedModuleList = updatedModuleList.map((r: any) =>
@@ -1297,7 +1735,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await refreshModule(module);
       if (module === "invoices") {
         await refreshModule("projects");
+        await refreshModule("po-client");
       }
+      return true;
     },
     [data.leads, offline, enqueueOfflineStatus, executeRemoteStatus, pushHistory, toast, refreshModule, createQuotationFromLead],
   );
@@ -1308,7 +1748,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const row = (data[module] as Row[] | undefined)?.find((r: any) => String(r.id) === String(id));
       const owner = row?.pemilik ?? row?.pembuat ?? row?.pemohon ?? row?.pelapor ?? row?.pm ?? "Sistem";
 
-      const auditItems = (data["audit-log"] ?? [])
+      const auditItems = dropDuplicateHttpLogs(
+        data["audit-log"] ?? [],
+        (al: any) => al.aksi,
+        (al: any) => al.waktu,
+      )
         .filter((al: any) => {
           const m = String(al.jenis || "").toLowerCase().replace(/[-_]/g, "");
           const mod = String(module || "").toLowerCase().replace(/[-_]/g, "");
@@ -1328,11 +1772,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           when: al.waktu || new Date().toISOString(),
         }));
 
-      const all = [
-        ...custom,
-        ...auditItems,
-        { id: "d1", who: owner, what: "Membuat data", when: row?.createdAt ?? new Date().toISOString() },
-      ];
+      const logged = dropLocalCoveredByServer([...custom, ...auditItems]);
+      // Entri "dibuat" bawaan hanya bila belum ada log pembuatan dari server
+      const hasCreate = logged.some((x) => /^(Membuat|Menambahkan|Mengajukan)\b/.test(x.what));
+      const all = hasCreate
+        ? logged
+        : [...logged, { id: "d1", who: owner, what: "Membuat data", when: row?.createdAt ?? new Date().toISOString() }];
 
       const seen = new Set<string>();
       const result: HistoryItem[] = [];
@@ -1367,13 +1812,107 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
 
         toast(decision === "Disetujui" ? "Dokumen disetujui" : "Dokumen ditolak", decision === "Disetujui" ? "success" : "danger");
-        await reload();
+        await refreshApprovals();
+        if (target?.module) {
+          await refreshModule(target.module);
+        }
       } catch (e: any) {
         if (isNetworkError(e)) setOffline(true);
         toast(e?.message ?? "Gagal memutuskan", "danger");
       }
     },
-    [approvals, pushHistory, toast, reload],
+    [approvals, pushHistory, toast, refreshApprovals, refreshModule],
+  );
+
+  const updateCompanyProfile = React.useCallback(
+    async (patch: Partial<CompanyProfile>): Promise<CompanyProfile | null> => {
+      try {
+        const updated = await api<CompanyProfile>("PUT", "/settings/company", patch);
+        setCompanyProfile(updated);
+        writeStorageJson(STORAGE_CACHE_COMPANY_KEY, updated);
+        toast("Profil perusahaan & template dokumen berhasil disimpan");
+        return updated;
+      } catch (e: any) {
+        toast(e?.message ?? "Gagal menyimpan profil perusahaan", "danger");
+        return null;
+      }
+    },
+    [toast],
+  );
+
+  const updateDocFormats = React.useCallback(
+    async (formats: Record<string, string>): Promise<Record<string, string> | null> => {
+      try {
+        const updated = await api<Record<string, string>>("PUT", "/settings/doc-formats", formats);
+        setDocFormats(updated);
+        writeStorageJson(STORAGE_CACHE_DOC_FORMATS_KEY, updated);
+        toast("Format penomoran dokumen berhasil disimpan");
+        return updated;
+      } catch (e: any) {
+        toast(e?.message ?? "Gagal menyimpan format dokumen", "danger");
+        return null;
+      }
+    },
+    [toast],
+  );
+
+  const saveRole = React.useCallback(
+    async (role: Partial<RoleDef> & { name: string }, isEdit?: boolean): Promise<RoleDef[] | null> => {
+      try {
+        const updated = isEdit && role.code
+          ? await api<RoleDef[]>("PUT", `/settings/roles/${encodeURIComponent(role.code)}`, role)
+          : await api<RoleDef[]>("POST", "/settings/roles", role);
+        if (Array.isArray(updated)) {
+          setClientDynamicRoles(updated);
+          setRoles(updated);
+          writeStorageJson(STORAGE_CACHE_ROLES_KEY, updated);
+        }
+        toast(isEdit ? `Peran '${role.name}' berhasil diperbarui` : `Peran baru '${role.name}' berhasil dibuat`);
+        return updated;
+      } catch (e: any) {
+        toast(e?.message ?? "Gagal menyimpan peran", "danger");
+        return null;
+      }
+    },
+    [toast],
+  );
+
+  const applyStandardRoles = React.useCallback(
+    async (codes?: string[]): Promise<RoleDef[] | null> => {
+      try {
+        const updated = await api<RoleDef[]>("POST", "/settings/roles/apply-standard", codes?.length ? { codes } : {});
+        if (Array.isArray(updated)) {
+          setClientDynamicRoles(updated);
+          setRoles(updated);
+          writeStorageJson(STORAGE_CACHE_ROLES_KEY, updated);
+        }
+        toast(codes?.length === 1 ? "Hak akses standar diterapkan" : "Hak akses standar diterapkan ke semua peran bawaan");
+        return updated;
+      } catch (e: any) {
+        toast(e?.message ?? "Gagal menerapkan hak akses standar", "danger");
+        return null;
+      }
+    },
+    [toast],
+  );
+
+  const deleteRole = React.useCallback(
+    async (code: string): Promise<RoleDef[] | null> => {
+      try {
+        const updated = await api<RoleDef[]>("DELETE", `/settings/roles/${encodeURIComponent(code)}`);
+        if (Array.isArray(updated)) {
+          setClientDynamicRoles(updated);
+          setRoles(updated);
+          writeStorageJson(STORAGE_CACHE_ROLES_KEY, updated);
+        }
+        toast("Peran berhasil dihapus");
+        return updated;
+      } catch (e: any) {
+        toast(e?.message ?? "Gagal menghapus peran", "danger");
+        return null;
+      }
+    },
+    [toast],
   );
 
   const myNotifs = notifs;
@@ -1387,19 +1926,41 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try { await api("POST", "/notifications/read-all"); } catch {}
   }, []);
 
+  const isPackageEnabled = React.useCallback(
+    (pkg: PackageKey) => {
+      if (pkg === "core" || entitlements.allEnabled) return true;
+      return entitlements.enabledPackages.includes(pkg);
+    },
+    [entitlements],
+  );
+
+  const isBridgeEnabled = React.useCallback(
+    (bridge: BridgeKey) => {
+      if (entitlements.allEnabled) return true;
+      return Boolean(entitlements.bridges?.[bridge]) || checkBridgeEnabled(bridge);
+    },
+    [entitlements],
+  );
+
   const value = React.useMemo<Ctx>(
     () => ({
-      user, login, logout, updateProfile, data, addRow, patchRow, setStatus, createQuotationFromLead,
+      user, can, login, logout, updateProfile, data, addRow, patchRow, setStatus, createQuotationFromLead,
       deleteRow,
       history, pushHistory, loadHistory, approvals, refreshApprovals, decide, notifs: myNotifs, unread, markRead, markAllRead,
       toast, offline, setOffline,
       pendingSyncCount: pendingQueue.length,
       syncOfflineQueue,
       reload, refreshModule, hydrated, theme, toggleTheme,
+      companyProfile, updateCompanyProfile,
+      docFormats, updateDocFormats,
+      roles, saveRole, deleteRole, applyStandardRoles,
+      entitlements, isPackageEnabled, isBridgeEnabled,
     }),
-    [user, login, logout, updateProfile, data, addRow, patchRow, setStatus, createQuotationFromLead, deleteRow,
+    [user, can, login, logout, updateProfile, data, addRow, patchRow, setStatus, createQuotationFromLead, deleteRow,
      history, pushHistory, loadHistory, approvals, refreshApprovals, decide, myNotifs, unread, markRead, markAllRead,
-     toast, offline, pendingQueue.length, syncOfflineQueue, reload, refreshModule, hydrated, theme, toggleTheme],
+     toast, offline, pendingQueue.length, syncOfflineQueue, reload, refreshModule, hydrated, theme, toggleTheme,
+     companyProfile, updateCompanyProfile, docFormats, updateDocFormats, roles, saveRole, deleteRole, applyStandardRoles,
+     entitlements, isPackageEnabled, isBridgeEnabled],
   );
 
   return (
@@ -1428,4 +1989,5 @@ export function useApp(): Ctx {
   if (!c) throw new Error("useApp harus di dalam AppProvider");
   return c;
 }
+
 

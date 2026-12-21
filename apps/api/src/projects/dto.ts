@@ -175,6 +175,12 @@ export class RequirementDto {
   @IsOptional() @Type(() => Number) @IsNumber()
   price?: number;
 
+  @IsOptional() @Type(() => Number) @IsNumber()
+  costPrice?: number;
+
+  @IsOptional() @Type(() => Number) @IsNumber()
+  sellingPrice?: number;
+
   @IsOptional() @IsInt()
   taskId?: number;
 
@@ -272,6 +278,15 @@ export class TaskDto {
   @IsOptional() @IsInt()
   bastFileId?: number;
 
+  @IsOptional() @Type(() => Number) @IsInt()
+  proofFileId?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt()
+  fileId?: number;
+
+  @IsOptional() @IsString()
+  completionNote?: string;
+
   @IsOptional() @IsInt()
   doFileId?: number;
 }
@@ -299,6 +314,18 @@ export class TaskStatusDto {
 
   @IsOptional() @IsString()
   note?: string;
+
+  @IsOptional() @IsString()
+  completionNote?: string;
+
+  @IsOptional() @Type(() => Number) @IsInt()
+  proofFileId?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt()
+  bastFileId?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt()
+  fileId?: number;
 }
 
 export class GenerateBastDto {
@@ -317,6 +344,12 @@ export class GenerateBastDto {
   @IsOptional() @IsString()
   party1Title?: string;
 
+  @IsOptional() @IsInt()
+  logoFileId?: number;
+
+  @IsOptional() @IsString()
+  logoBase64?: string;
+
   @IsOptional() @IsString()
   party2Company?: string;
 
@@ -334,4 +367,11 @@ export class GenerateBastDto {
 
   @IsOptional() @IsString()
   notes?: string;
+}
+
+/** Jadikan proyek dari prospek Won (POST /projects/from-lead/:leadId). */
+export class CreateProjectFromLeadDto {
+  /** PIC proyek (PM). Kosong = PM aktif pertama. */
+  @IsOptional() @Type(() => Number) @IsInt()
+  picId?: number;
 }

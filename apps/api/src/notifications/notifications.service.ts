@@ -1,11 +1,12 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { NotificationsGateway } from "./notifications.gateway.js";
-import type { NotifKind, Role } from "../generated/prisma/client.js";
+import type { NotifKind } from "../generated/prisma/client.js";
+import { can, type Action } from "../rbac/permissions.js";
 
 export type NotifyInput = {
   userIds?: number[];
-  roles?: Role[];
+  roles?: string[];
   kind?: NotifKind;
   title?: string;
   text: string;
@@ -19,7 +20,7 @@ const KIND_TITLE: Record<string, string> = {
   LEAD: "Prospek & Penawaran",
   TUGAS: "Tugas & Project",
   SURAT: "Surat Jalan & Dokumen",
-  LAINNYA: "Notifikasi Taska ERP",
+  LAINNYA: "Notifikasi Akuntra ERP",
 };
 
 @Injectable()
@@ -39,7 +40,7 @@ export class NotificationsService {
     }
     if (input.roles?.length) {
       const targetRoles = Array.from(
-        new Set<Role>([...input.roles, "SUPER_ADMIN" as Role, "ADMIN" as Role]),
+        new Set<string>([...input.roles, "SUPER_ADMIN", "ADMIN"]),
       );
       const rows = await this.prisma.main.user.findMany({
         where: { status: "AKTIF", role: { in: targetRoles } },
@@ -50,7 +51,7 @@ export class NotificationsService {
     if (!users.size) return 0;
 
     const kind = input.kind ?? ("LAINNYA" as NotifKind);
-    const title = input.title ?? KIND_TITLE[kind] ?? "Notifikasi Taska ERP";
+    const title = input.title ?? KIND_TITLE[kind] ?? "Notifikasi Akuntra ERP";
     const createdAt = new Date().toISOString();
 
     const rows = await this.prisma.main.$transaction(
@@ -76,7 +77,132 @@ export class NotificationsService {
       });
     }
     this.logger.debug(`notifikasi dikirim ke ${users.size} pengguna`);
+    void this.sendExpoPush([...users], { title, body: input.text, href: input.href, kind });
     return users.size;
+  }
+
+  /**
+   * Kirim notifikasi ke seluruh pengguna AKTIF yang memiliki izin RBAC (module, action),
+   * termasuk custom role (tanpa hardcode nama peran).
+   */
+  async notifyByPermission(input: {
+    module: string;
+    action: Action;
+    kind?: NotifKind;
+    title?: string;
+    text: string;
+    href: string;
+  }): Promise<number> {
+    const activeUsers = await this.prisma.main.user.findMany({
+      where: { status: "AKTIF" },
+      select: { id: true, role: true },
+    });
+    const userIds = activeUsers
+      .filter((u) => can(String(u.role), input.module, input.action))
+      .map((u) => u.id);
+    if (!userIds.length) return 0;
+    return this.notify({
+      userIds,
+      kind: input.kind,
+      title: input.title,
+      text: input.text,
+      href: input.href,
+    });
+  }
+
+  async registerPushToken(userId: number, token: string, platform?: string, deviceName?: string) {
+    const clean = token.trim();
+    const normPlatform = (platform || "android").toLowerCase().slice(0, 32);
+    await this.prisma.main.userPushToken.upsert({
+      where: { token: clean },
+      create: {
+        userId,
+        token: clean,
+        platform: normPlatform,
+        deviceName: deviceName?.trim().slice(0, 120) || null,
+      },
+      update: {
+        userId,
+        platform: normPlatform,
+        deviceName: deviceName?.trim().slice(0, 120) || null,
+      },
+    });
+    return { ok: true };
+  }
+
+  async unregisterPushToken(userId: number, token: string) {
+    await this.prisma.main.userPushToken.deleteMany({
+      where: { userId, token: token.trim() },
+    });
+    return { ok: true };
+  }
+
+  private async sendExpoPush(
+    userIds: number[],
+    payload: { title: string; body: string; href: string; kind: string },
+  ): Promise<void> {
+    if (!userIds.length) return;
+    try {
+      const tokens = await this.prisma.main.userPushToken.findMany({
+        where: { userId: { in: userIds } },
+        select: { token: true },
+      });
+      const expoTokens = tokens
+        .map((t) => t.token)
+        .filter((t) => t.startsWith("ExponentPushToken[") || t.startsWith("ExpoPushToken["));
+      if (!expoTokens.length) return;
+
+      const messages = expoTokens.map((to) => ({
+        to,
+        sound: "default",
+        priority: "high" as const,
+        channelId: "akuntra-realtime",
+        title: payload.title,
+        body: payload.body,
+        data: { href: payload.href, kind: payload.kind },
+      }));
+
+      // Kirim dalam batch maksimal 100 sesuai batas Expo Push API
+      for (let idx = 0; idx < messages.length; idx += 100) {
+        const chunk = messages.slice(idx, idx + 100);
+        const res = await fetch("https://exp.host/--/api/v2/push/send", {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Accept-Encoding": "gzip, deflate",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(chunk),
+        });
+        if (!res.ok) {
+          this.logger.warn(`Expo Push API mengembalikan HTTP ${res.status}`);
+          continue;
+        }
+        const json = (await res.json()) as {
+          data?: Array<{ status?: string; message?: string; details?: { error?: string } }>;
+        };
+        const invalidTokens: string[] = [];
+        json.data?.forEach((ticket, i) => {
+          if (ticket?.status !== "error") return;
+          const errCode = ticket?.details?.error;
+          if (errCode === "DeviceNotRegistered") {
+            const bad = chunk[i]?.to;
+            if (bad) invalidTokens.push(bad);
+          } else {
+            this.logger.warn(
+              `Expo Push ticket error (${errCode || "unknown"}): ${ticket?.message || "tanpa detail"}`,
+            );
+          }
+        });
+        if (invalidTokens.length) {
+          await this.prisma.main.userPushToken
+            .deleteMany({ where: { token: { in: invalidTokens } } })
+            .catch(() => {});
+        }
+      }
+    } catch (err) {
+      this.logger.warn(`Gagal kirim Expo Push Notification: ${(err as Error)?.message ?? err}`);
+    }
   }
 
   /**

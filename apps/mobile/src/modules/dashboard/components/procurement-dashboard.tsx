@@ -3,8 +3,8 @@ import { View } from "react-native";
 import { useRouter } from "expo-router";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
-import { Panel, KpiCard, KpiRow } from "@/components/taska/basics";
-import { ChartCard , BarChart } from "@/components/taska/charts";
+import { Panel, KpiCard, KpiRow } from "@/components/akuntra/basics";
+import { ChartCard , BarChart } from "@/components/akuntra/charts";
 import { ShoppingCart, FileText, Truck, PackageCheck } from "lucide-react-native";
 import { colors } from "@/tokens";
 import { tanggal } from "@/lib/format";
@@ -37,7 +37,7 @@ export function ProcurementDashboard({ user, data, now, isMobile }: ProcurementD
       const dStr = p.tanggal || p.eta;
       if (!dStr) return acc;
       const pd = new Date(dStr);
-      if (!isNaN(pd.getTime()) && pd.getFullYear() === year && pd.getMonth() === month) {
+      if (!isNaN(pd.getTime()) && pd.getFullYear() === year && pd.getMonth() + 1 === month) {
         return acc + (Number(p.total) || 0);
       }
       return acc;
@@ -53,7 +53,7 @@ export function ProcurementDashboard({ user, data, now, isMobile }: ProcurementD
 
       <KpiRow>
         <KpiCard
-          label="Pending Requests"
+          label="Permintaan Tertunda"
           value={String(pendingReqs)}
           hint="Cek stok sebelum beli"
           tone="warning"
@@ -61,7 +61,7 @@ export function ProcurementDashboard({ user, data, now, isMobile }: ProcurementD
           onPress={() => router.push("/purchase-requests")}
         />
         <KpiCard
-          label="Supplier POs"
+          label="PO ke Pemasok"
           value={String(activePos)}
           hint="Pesanan aktif ke vendor"
           icon={FileText}
@@ -93,14 +93,14 @@ export function ProcurementDashboard({ user, data, now, isMobile }: ProcurementD
 
         <View className={isMobile ? "w-full" : "flex-1"}>
           <Panel
-            title="Peringatan Pengadaan & Supplier"
-            subtitle="Cek ketersediaan stok internal & status PO supplier"
+            title="Peringatan Pengadaan & Pemasok"
+            subtitle="Cek ketersediaan stok internal & status PO pemasok"
             icon={PackageCheck}
           >
             <View className="gap-3">
               {data["purchase-requests"].filter((r: any) => r.status === "Cek stok" || r.status === "Diajukan").slice(0, 1).map((r: any) => (
                 <View key={r.id} className="bg-card border-border/70 rounded-xl border p-3.5 gap-2">
-                  <Text className="text-sm font-bold text-foreground" numberOfLines={1}>Cek Stok: {r.nomor || r.item || "Purchase Request"}</Text>
+                  <Text className="text-sm font-bold text-foreground" numberOfLines={1}>Cek Stok: {r.nomor || r.item || "Permintaan Barang"}</Text>
                   <Text className="text-muted-foreground text-xs" numberOfLines={2}>
                     {r.item || r.tujuan || "Material diajukan"}. Cek ketersediaan stok sebelum PO baru.
                   </Text>
@@ -134,7 +134,7 @@ export function ProcurementDashboard({ user, data, now, isMobile }: ProcurementD
       <ChartCard title="Nilai Pembelian per Bulan" subtitle="Dalam jutaan Rupiah">
         <BarChart
           data={purchasesByMonth}
-          series={[{ name: "Total PO Supplier", color: colors.primary }]}
+          series={[{ name: "Total PO Pemasok", color: colors.primary }]}
           format={(n) => `${n} jt`}
         />
       </ChartCard>

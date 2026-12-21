@@ -1,25 +1,29 @@
 import * as React from "react";
 import { View, Image, Pressable, Linking } from "react-native";
-import { CheckCircle2, Download, ExternalLink, Eye, FileText, Image as ImageIcon, Printer } from "lucide-react-native";
+import { useRouter } from "expo-router";
+import { Check, CheckCircle2, Download, ExternalLink, Eye, FileText, Image as ImageIcon, MapPin, Pencil, Printer, ShoppingCart, Truck, UserCheck, Warehouse } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Panel } from "@/components/taska/basics";
-import { ScanInput } from "@/components/taska/scan-input";
-import { FileUploader } from "@/components/taska/file-uploader";
+import { Panel } from "@/components/akuntra/basics";
+import { FileUploader, type FileUploaderHandle } from "@/components/akuntra/file-uploader";
 import { useApp } from "@/store/app-store";
 import { colors } from "@/tokens";
 import { tanggal } from "@/lib/format";
-import { api, apiBase } from "@/services/api";
+import { openFilePreview } from "@/components/akuntra/file-preview-modal";
+import { apiBase, openDeliveryNotePdf, authFileUrl } from "@/services/api";
 import { type Row } from "@/constants/modules";
 import { DocumentationPhotosPanel } from "@/modules/shared/documentation-photos-panel";
-import { Line } from "@/modules/shared/line";
+import { DocumentGeneratorModal } from "@/modules/shared/document-generator-modal";
 import { printOrderDocument } from "@/lib/order-print";
+import { SenderFields, parseSender, senderPayload, validateSender, type SenderValue } from "./delivery-signers-form";
 
 export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: () => Promise<void> | void }) {
-  const { user, data, setStatus, patchRow, toast } = useApp();
+  const router = useRouter();
+  const { user, data, companyProfile, can, setStatus, patchRow, toast } = useApp();
+  const [docGenType, setDocGenType] = React.useState<"surat-jalan" | "serah-terima" | null>(null);
   const [showAllItems, setShowAllItems] = React.useState(false);
   const [imgError, setImgError] = React.useState(false);
   const [handoverOpen, setHandoverOpen] = React.useState(false);
@@ -34,10 +38,26 @@ export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: 
     title: row.penerimaJabatan,
   });
   const [handoverNotes, setHandoverNotes] = React.useState("");
+  const [senderVal, setSenderVal] = React.useState<SenderValue | null>(null);
+  const [savingSender, setSavingSender] = React.useState(false);
   const [handoverFileId, setHandoverFileId] = React.useState<number | null>(null);
-  const [scannedSns, setScannedSns] = React.useState<string[]>(
-    Array.isArray(row.snList) ? row.snList : [],
-  );
+  const fileUploaderRef = React.useRef<FileUploaderHandle | null>(null);
+
+
+  const poClientList = data["po-client"];
+  const matchedSo = React.useMemo(() => {
+    // Relasi lewat ID saja (dulu juga dicocokkan lewat teks alasan / proyek yang sama -> bisa salah SO).
+    return (poClientList ?? []).find((so: Row) => row.clientPoId != null && String(so.id) === String(row.clientPoId));
+  }, [poClientList, row.clientPoId]);
+
+  const invoicesList = data["invoices"] || [];
+  const matchedInvoice = React.useMemo(() => {
+    return (invoicesList ?? []).find(
+      (inv: Row) =>
+        (row.invoiceId != null && String(inv.id) === String(row.invoiceId)) ||
+        (!row.invoiceId && matchedSo?.id != null && String(inv.clientPoId) === String(matchedSo.id)),
+    );
+  }, [invoicesList, row.invoiceId, matchedSo]);
 
   if (
     previousRecipient.name !== row.penerimaNama ||
@@ -54,34 +74,47 @@ export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: 
     if (row.penerimaJabatan) setRecipientTitle(row.penerimaJabatan);
   }
 
-  const isDelivered = row.status === "Diterima" || row.status === "DITERIMA" || Boolean(row.penerimaNama) || Boolean(row.tanggalDiterima);
+  const isDelivered = row.status === "Diterima" || row.status === "DITERIMA" || Boolean(row.tanggalDiterima);
 
   async function handleCompleteHandover() {
     if (!recipientName.trim()) {
       toast("Nama penerima lapangan wajib diisi", "danger");
       return;
     }
+    let finalFid = handoverFileId;
+    if (!finalFid && fileUploaderRef.current?.hasStaged()) {
+      try {
+        finalFid = await fileUploaderRef.current.flush();
+      } catch {}
+    }
+    if (!finalFid && !row.scanFileId && !row.fileId && !row.signedFileId) {
+      toast("Bukti tanda terima / scan surat jalan bertanda tangan wajib dilampirkan", "danger");
+      return;
+    }
     setSubmitting(true);
     try {
-      await patchRow("delivery-notes", row.id, {
+      const patchOk = await patchRow("delivery-notes", row.id, {
         penerimaNama: recipientName.trim(),
         penerimaKontak: recipientPhone.trim(),
         penerimaJabatan: recipientTitle.trim(),
         catatanSerahTerima: handoverNotes.trim(),
         tanggalDiterima: new Date().toISOString().slice(0, 10),
         status: "Diterima",
-        ...(handoverFileId ? { scanFileId: handoverFileId, fileId: handoverFileId } : {}),
+        ...(finalFid ? { scanFileId: finalFid, fileId: finalFid } : {}),
       });
-      await setStatus("delivery-notes", row.id, "Diterima");
-      if (handoverFileId) {
+      if (!patchOk) {
+        return;
+      }
+      const statusOk = await setStatus("delivery-notes", row.id, "Diterima", undefined, finalFid ? { scanFileId: finalFid } : undefined);
+      if (!statusOk) {
+        return;
+      }
+      if (finalFid) {
         const matchedSo = (data["po-client"] ?? []).find(
-          (so: Row) =>
-            (so.nomor && String(row.alasan || "").includes(so.nomor)) ||
-            (so.nomorSo && so.nomorSo !== "-" && String(row.alasan || "").includes(so.nomorSo)) ||
-            (so.customer && so.customer !== "-" && String(row.tujuan || "").toLowerCase().includes(String(so.customer).toLowerCase()))
+          (so: Row) => row.clientPoId != null && String(so.id) === String(row.clientPoId),
         );
         if (matchedSo?.id) {
-          await patchRow("po-client", matchedSo.id, { doFileId: handoverFileId }).catch(() => {});
+          await patchRow("po-client", matchedSo.id, { doFileId: finalFid }).catch(() => {});
         }
       }
       setHandoverOpen(false);
@@ -100,12 +133,16 @@ export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: 
   function handlePrintDo() {
     const printableItems =
       Array.isArray(row.items) && row.items.length > 0
-        ? row.items.map((it: any) => ({
-            name: it.product?.name || it.name || "Barang",
-            qty: Number(it.qty) || 1,
-            unit: it.product?.unit || it.unit || "Unit",
-            sn: it.serials || undefined,
-          }))
+        ? Object.values(
+            // Diringkas per barang, tanpa rincian SN
+            row.items.reduce((acc: Record<string, { name: string; qty: number; unit: string }>, it: any) => {
+              const name = it.product?.name || it.name || it.note || "Barang";
+              const g = acc[name] ?? { name, qty: 0, unit: it.product?.unit || it.unit || "Unit" };
+              g.qty += Number(it.qty) || 1;
+              acc[name] = g;
+              return acc;
+            }, {}),
+          )
         : row.barang && row.barang !== "-"
           ? String(row.barang)
               .split(", ")
@@ -117,7 +154,7 @@ export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: 
       docNumber: row.nomor || `DO/${row.id}`,
       refNumber: row.alasan || undefined,
       date: row.tanggal,
-      counterpartyLabel: "Tujuan / Penerima (Customer)",
+      counterpartyLabel: "Tujuan / Penerima (Pelanggan)",
       counterpartyName: row.tujuan || "-",
       items: printableItems,
       notes: row.catatanSerahTerima || row.alasan || undefined,
@@ -126,166 +163,377 @@ export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: 
     });
   }
 
+  const status = String(row.status || "Menunggu pengiriman");
+  const cancelled = status === "Dibatalkan";
+  const FLOW = ["Menunggu pengiriman", "Dikirim", "Diterima"] as const;
+  const FLOW_LABEL = ["Disiapkan", "Dikirim", "Diterima"];
+  const stepIdx = isDelivered ? 2 : Math.max(0, FLOW.indexOf(status as (typeof FLOW)[number]));
+  const isMeRecipient = row.penerimaId != null && String(row.penerimaId) === String(user?.id);
+  const canHandover =
+    !isDelivered &&
+    !cancelled &&
+    (isMeRecipient || ["super_admin", "teknisi", "pm", "bos", "finance", "procurement", "admin", "gudang"].includes(String(user?.role)));
+  const items: any[] = Array.isArray(row.items) ? row.items : [];
+  const totalQty = items.reduce((a, it) => a + (Number(it.qty) || 0), 0);
+  const nextHint = cancelled
+    ? "Surat jalan dibatalkan."
+    : isDelivered
+    ? `Barang sudah diterima${row.penerimaNama ? ` oleh ${row.penerimaNama}` : ""}.`
+    : status === "Dikirim"
+    ? `Barang dalam perjalanan. ${row.penerimaNama || "Penerima"} menerima di lokasi lalu catat tanda terima + foto surat jalan yang sudah di-TTD.`
+    : hasGoods
+    ? "Gudang menyiapkan barang & SN, cetak surat jalan, lalu berangkat."
+    : "Cetak surat jalan, lalu berangkat.";
+
+  async function handlePrint(mode: "print" | "download") {
+    const ok = await openDeliveryNotePdf(row.id, row.nomor, mode);
+    if (!ok) {
+      toast("PDF server tidak tersedia — memakai cetak cepat", "danger");
+      handlePrintDo();
+    }
+  }
+
+  const externalSender = !!row.pengirimEkspedisi && !row.pengirimId;
+  const hasSender = Boolean(row.pengirimId || row.pengirimEkspedisi || (row.pengirim && row.pengirim !== "-"));
+  const senderKind = externalSender ? (/gosend|gojek|grab|maxim|lalamove|spx|shopee/i.test(String(row.pengirimEkspedisi)) ? "Ojol" : "Ekspedisi") : "";
+
+  async function saveSender() {
+    if (!senderVal) return;
+    const err = validateSender(senderVal);
+    if (err) return toast(err, "danger");
+    setSavingSender(true);
+    try {
+      const ok = await patchRow("delivery-notes", row.id, senderPayload(senderVal));
+      if (ok) {
+        toast("Pengirim diperbarui");
+        setSenderVal(null);
+        await onRefresh?.();
+      }
+    } finally {
+      setSavingSender(false);
+    }
+  }
+
+  const info: { icon: any; label: string; value: string; sub?: string; onEdit?: () => void }[] = [
+    { icon: MapPin, label: "Kirim ke", value: row.tujuan || "-", sub: [row.project && row.project !== "-" ? `Proyek ${row.project}` : "", row.alasan].filter(Boolean).join(" · ") },
+    {
+      icon: UserCheck,
+      label: "Diterima oleh",
+      value: row.penerimaNama || "Belum ditentukan",
+      sub: [row.penerimaJabatan, row.penerimaKontak].filter(Boolean).join(" · "),
+    },
+    {
+      icon: Truck,
+      label: "Dikirim oleh",
+      value: hasSender ? row.pengirim : "Tidak diisi (2 pihak di PDF)",
+      sub: hasSender
+        ? [senderKind, row.kendaraan ? `${senderKind === "Ekspedisi" ? "Resi / plat" : "Plat"} ${row.kendaraan}` : ""].filter(Boolean).join(" · ")
+        : "Opsional — hanya Gudang & Penerima",
+      onEdit: cancelled ? undefined : () => setSenderVal(parseSender(row, null)),
+    },
+    { icon: Warehouse, label: "Dikeluarkan oleh", value: row.petugasGudang || "Petugas gudang (belum)", sub: row.gudang || "" },
+  ];
+
   return (
     <>
-      <Panel
-        title="Barang yang Dibawa & Dokumen Delivery Order (DO)"
-        subtitle={hasGoods ? "Surat jalan membawa barang fisik / unit ber-SN (Stok otomatis berkurang saat status Dikirim)" : "Surat jalan penugasan tanpa barang"}
-        right={
-          <View className="flex-row items-center gap-2 flex-wrap">
-            <Button
-              size="sm"
-              variant="outline"
-              onPress={handlePrintDo}
-              className="flex-row items-center gap-1"
-            >
-              <Printer size={13} color={colors.text} />
-              <Text className="text-xs">Buat / Cetak PDF DO</Text>
-            </Button>
-            {(user?.role === "super_admin" || user?.role === "pm" || user?.role === "bos" || user?.role === "gudang" || user?.role === "finance" || user?.role === "procurement") && !isDelivered ? (
-              <>
-                {hasGoods && row.status !== "Dikirim" && row.status !== "DIKIRIM" && (
-                  <Button
-                    size="sm"
-                    onPress={async () => {
-                      try {
-                        await api("POST", `/delivery-notes/${row.id}/goods`, {
-                          items: (Array.isArray(row.items) ? row.items : [])
-                            .map((i: any) => ({
-                              productId: Number(i.productId ?? i.product?.id),
-                              qty: Number(i.qty) || 1,
-                              serials: Array.isArray(i.serials) ? i.serials.join(", ") : i.serials ? String(i.serials) : undefined,
-                              note: i.note ? String(i.note) : undefined,
-                            }))
-                            .filter((i: any) => !Number.isNaN(i.productId) && i.productId > 0),
-                          serials: scannedSns.length > 0 ? scannedSns : Array.isArray(row.snList) ? row.snList : [],
-                        });
-                        await patchRow("delivery-notes", row.id, { status: "Dikirim" });
-                        toast("Barang berhasil dikeluarkan dari gudang, stok berkurang & status diubah ke Dikirim");
-                        await onRefresh?.();
-                      } catch (e: any) {
-                        toast(e?.message ?? "Gagal memproses pengeluaran barang", "danger");
+      {docGenType ? (
+        <DocumentGeneratorModal
+          open={!!docGenType}
+          onOpenChange={(v) => {
+            if (!v) setDocGenType(null);
+          }}
+          initialPayload={{
+            docType: docGenType,
+            docNumber:
+              docGenType === "serah-terima"
+                ? String(row.nomor || `ST/${row.id}`).replace(/^SJN?|^DO/i, "ST")
+                : String(row.nomor || `SJ/${row.id}`),
+            dateText: row.tanggal || undefined,
+            city: companyProfile?.city || "Bekasi",
+            showSerialColumn: true,
+            projectName: row.proyek && row.proyek !== "-" ? String(row.proyek) : "",
+            refPoNumber: matchedSo?.nomorPoClient || matchedSo?.nomorSo || matchedSo?.nomor || "",
+            vehicle: row.kendaraan && row.kendaraan !== "-" ? String(row.kendaraan) : "",
+            driver: hasSender ? String(row.pengirim) : "",
+            signatures:
+              docGenType === "surat-jalan"
+                ? [
+                    {
+                      heading: "Dikeluarkan oleh",
+                      subtitle: row.gudang ? String(row.gudang) : "Gudang",
+                      name: row.petugasGudang && row.petugasGudang !== "-" ? String(row.petugasGudang) : "",
+                      title: "",
+                      company: companyProfile?.name || "",
+                    },
+                    ...(hasSender
+                      ? [
+                          {
+                            heading: "Dikirim oleh",
+                            subtitle: senderKind || "Pengirim",
+                            name: String(row.pengirim),
+                            title: "",
+                            company: "",
+                          },
+                        ]
+                      : []),
+                    {
+                      heading: "Diterima oleh",
+                      subtitle: "Stempel dan tanggal terima",
+                      name: row.penerimaNama && row.penerimaNama !== "-" ? String(row.penerimaNama) : "",
+                      title: row.penerimaJabatan && row.penerimaJabatan !== "-" ? String(row.penerimaJabatan) : "",
+                      company:
+                        row.tujuan && row.tujuan !== "-" && !/^kirim langsung$/i.test(String(row.tujuan).trim())
+                          ? String(row.tujuan)
+                          : "",
+                    },
+                  ]
+                : undefined,
+            partyLeft:
+              docGenType === "serah-terima"
+                ? {
+                    company: companyProfile?.name || "CV. GHINA MULTI PRIMA",
+                    pic: row.pengirim || row.pembuat || user?.name || "",
+                    title: "",
+                  }
+                : {
+                    company:
+                      row.tujuan && row.tujuan !== "-" && !/^kirim langsung$/i.test(String(row.tujuan).trim())
+                        ? String(row.tujuan)
+                        : "",
+                    pic: row.penerimaNama && row.penerimaNama !== "-" ? String(row.penerimaNama) : "",
+                    phone: row.penerimaKontak && row.penerimaKontak !== "-" ? String(row.penerimaKontak) : "",
+                    address: row.alamatTujuan && row.alamatTujuan !== "-" ? String(row.alamatTujuan) : "",
+                  },
+            partyRight:
+              docGenType === "serah-terima"
+                ? {
+                    company:
+                      row.tujuan && row.tujuan !== "-" && !/^kirim langsung$/i.test(String(row.tujuan).trim())
+                        ? String(row.tujuan)
+                        : "",
+                    pic: row.penerimaNama && row.penerimaNama !== "-" ? String(row.penerimaNama) : "",
+                    title:
+                      row.penerimaJabatan &&
+                      row.penerimaJabatan !== "-" &&
+                      !/^sn\s*:/i.test(String(row.penerimaJabatan).trim())
+                        ? String(row.penerimaJabatan)
+                        : "",
+                  }
+                : undefined,
+            items:
+              items.length > 0
+                ? (() => {
+                    const grouped = new Map<
+                      string,
+                      {
+                        sku: string;
+                        description: string;
+                        sns: string[];
+                        qty: number;
+                        unit: string;
+                        condition: string;
+                        remarks: string[];
                       }
-                    }}
-                  >
-                    <Text className="text-xs">Kirim Barang (Potong Stok)</Text>
-                  </Button>
-                )}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onPress={() => {
-                    const next = !hasGoods;
-                    patchRow("delivery-notes", row.id, {
-                      withGoods: next,
-                      barang: next ? (row.barang && row.barang !== "-" ? row.barang : "Membawa barang operasional") : "-",
-                    });
-                    toast(`Surat jalan diubah menjadi ${next ? "Membawa Barang" : "Tanpa Barang"}`);
-                  }}
-                >
-                  <Text className="text-xs">{hasGoods ? "Ubah ke Tanpa Barang" : "Ubah ke Bawa Barang"}</Text>
-                </Button>
-              </>
-            ) : null}
-          </View>
-        }
-      >
-        {!hasGoods ? (
-          <Text className="text-muted-foreground text-sm">Surat jalan ini untuk penugasan tanpa barang.</Text>
-        ) : (
-          <View className="gap-3">
-            {Array.isArray(row.items) && row.items.length > 0 ? (
-              <View className="gap-2">
-                <View className="flex-row items-center justify-between">
-                  <Text className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                    Daftar Barang Surat Jalan ({row.items.length} item)
-                  </Text>
-                  {row.items.length > 10 && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 px-2"
-                      onPress={() => setShowAllItems((v) => !v)}
-                    >
-                      <Text className="text-xs text-primary font-medium">
-                        {showAllItems ? "Sembunyikan" : `Lihat Semua (${row.items.length})`}
-                      </Text>
-                    </Button>
-                  )}
-                </View>
-                {(showAllItems ? row.items : row.items.slice(0, 10)).map((it: any, idx: number) => {
-                  const prod = it.product;
-                  return (
-                    <View
-                      key={it.id ?? idx}
-                      className="p-3 bg-panel/40 border border-border/70 rounded-xl flex-row items-center justify-between"
-                    >
-                      <View className="flex-1 pr-2">
-                        <View className="flex-row items-center gap-2">
-                          <Text className="text-sm font-semibold text-foreground">
-                            {prod?.name ?? it.name ?? "Barang"}
-                          </Text>
-                          {prod?.brand ? (
-                            <View className="bg-panel border border-border/60 rounded px-1.5 py-0.5">
-                              <Text className="text-[10px] font-medium text-muted-foreground">{prod.brand}</Text>
-                            </View>
-                          ) : null}
-                        </View>
-                        <Text className="text-xs text-muted-foreground mt-0.5">
-                          Tipe: {prod?.hasSerial ? "Lacak Serial Number (SN)" : "Barang Curah / Tanpa SN"}
-                        </Text>
+                    >();
+                    for (const it of items) {
+                      const sku = String(it.product?.sku || it.sku || "").trim();
+                      const desc = String(it.product?.name || it.name || it.note || "Barang").trim();
+                      const unit = String(it.product?.unit || it.unit || "Unit").trim();
+                      const rawSn: string = Array.isArray(it.serials)
+                        ? it.serials.filter(Boolean).join(", ")
+                        : it.serials
+                          ? String(it.serials).trim()
+                          : Array.isArray(it.serialNumbers)
+                            ? it.serialNumbers.filter(Boolean).join(", ")
+                            : String(it.serialNumber || it.sn || "").trim();
+                      const snParts: string[] = rawSn
+                        ? rawSn.split(",").map((s: string) => s.trim()).filter(Boolean)
+                        : [];
+                      const rawNote = String(it.note || "").trim();
+                      const cleanRemark =
+                        rawNote &&
+                        rawNote.toLowerCase() !== desc.toLowerCase() &&
+                        !snParts.some((sn: string) => rawNote.includes(sn))
+                          ? rawNote
+                          : "";
+                      const prodId = it.productId ?? it.product?.id;
+                      const key = prodId != null
+                        ? `p:${prodId}:${unit.toLowerCase()}`
+                        : `d:${desc.toLowerCase()}:${sku.toLowerCase()}:${unit.toLowerCase()}`;
+                      const existing = grouped.get(key);
+                      if (existing) {
+                        existing.qty += Number(it.qty) || 1;
+                        for (const sn of snParts) {
+                          if (!existing.sns.includes(sn)) existing.sns.push(sn);
+                        }
+                        if (cleanRemark && !existing.remarks.includes(cleanRemark)) {
+                          existing.remarks.push(cleanRemark);
+                        }
+                      } else {
+                        grouped.set(key, {
+                          sku,
+                          description: desc,
+                          sns: Array.from(new Set(snParts)),
+                          qty: Number(it.qty) || 1,
+                          unit,
+                          condition: "Baik",
+                          remarks: cleanRemark ? [cleanRemark] : [],
+                        });
+                      }
+                    }
+                    return Array.from(grouped.values()).map((g) => ({
+                      sku: g.sku,
+                      description: g.description,
+                      serialNumber: g.sns.join(", "),
+                      qty: g.qty,
+                      unit: g.unit,
+                      condition: g.condition,
+                      remark: g.remarks.join("; "),
+                    }));
+                  })()
+                : [{ description: row.barang && row.barang !== "-" ? String(row.barang) : "Pengiriman Barang", serialNumber: "", qty: 1, unit: "Unit", condition: "Baik", remark: "" }],
+            noteText: row.catatanSerahTerima || (row.alasan && row.alasan !== "-" ? String(row.alasan) : ""),
+          }}
+        />
+      ) : null}
+      {/* Ringkasan + langkah berikutnya */}
+      <Panel>
+        <View className="gap-4">
+          {!cancelled ? (
+            <View className="flex-row items-center">
+              {FLOW.map((f, i) => {
+                const done = i < stepIdx || isDelivered;
+                const current = i === stepIdx && !isDelivered;
+                return (
+                  <React.Fragment key={f}>
+                    <View className="items-center" style={{ width: 76 }}>
+                      <View className={`size-7 rounded-full items-center justify-center border ${done ? "bg-emerald-600 border-emerald-600" : current ? "bg-primary border-primary" : "bg-card border-border"}`}>
+                        {done ? <Check size={14} color="#fff" /> : <Text className={`text-xs font-bold ${current ? "text-white" : "text-muted-foreground"}`}>{i + 1}</Text>}
                       </View>
-                      <View className="items-end">
-                        <Text className="text-sm font-bold text-foreground">
-                          {it.qty} {prod?.unit ?? "unit"}
-                        </Text>
-                      </View>
+                      <Text className={`text-[11px] mt-1 ${current ? "text-primary font-semibold" : "text-muted-foreground"}`}>{FLOW_LABEL[i]}</Text>
                     </View>
-                  );
-                })}
-                {!showAllItems && row.items.length > 10 && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="mt-1 h-8"
-                    onPress={() => setShowAllItems(true)}
-                  >
-                    <Text className="text-xs font-medium">
-                      Lihat Semua ({row.items.length} barang)
-                    </Text>
-                  </Button>
-                )}
-              </View>
-            ) : (
-              <Line left={row.barang && row.barang !== "-" ? row.barang : "Membawa barang operasional"} sub="Barang ber-SN wajib di-scan sebelum berangkat" />
-            )}
+                    {i < FLOW.length - 1 ? <View className={`h-[2px] flex-1 -mt-4 ${i < stepIdx || isDelivered ? "bg-emerald-600" : "bg-border"}`} /> : null}
+                  </React.Fragment>
+                );
+              })}
+            </View>
+          ) : null}
 
-            {(user?.role === "super_admin" || user?.role === "gudang" || user?.role === "bos" || user?.role === "finance" || user?.role === "procurement") && !isDelivered ? (
-              <View className="mt-2 pt-2 border-t border-border/50 gap-2">
-                <Text className="text-xs font-semibold text-foreground">Pemindaian Serial Number (Khusus Barang ber-SN):</Text>
-                <ScanInput
-                  existing={Array.isArray(row.snList) ? row.snList : []}
-                  onResult={(scans) => {
-                    setScannedSns(scans.filter((s) => s.ok).map((s) => s.sn));
-                  }}
-                />
+          <View className={`gap-3 rounded-xl px-3 py-2.5 ${cancelled ? "bg-destructive/10" : "bg-primary/5"}`}>
+            <Text className="text-sm text-foreground">{nextHint}</Text>
+            <View className="flex-row flex-wrap gap-2">
+              <Button size="sm" onPress={() => setDocGenType("surat-jalan")} className="flex-row items-center gap-1.5">
+                <FileText size={14} color="#fff" />
+                <Text className="text-xs font-semibold text-white">Generate Surat Jalan</Text>
+              </Button>
+              <Button size="sm" variant="outline" onPress={() => setDocGenType("serah-terima")} className="flex-row items-center gap-1.5">
+                <FileText size={14} color={colors.primary} />
+                <Text className="text-xs font-semibold text-primary">Generate Serah Terima</Text>
+              </Button>
+              <Button size="sm" variant="outline" onPress={() => void handlePrint("print")} className="flex-row items-center gap-1.5">
+                <Printer size={14} color={colors.text} />
+                <Text className="text-xs">Cetak Cepat</Text>
+              </Button>
+              <Button size="sm" variant="outline" onPress={() => void handlePrint("download")} className="flex-row items-center gap-1.5">
+                <Download size={14} color={colors.text} />
+                <Text className="text-xs">Unduh PDF</Text>
+              </Button>
+              {canHandover && status === "Dikirim" ? (
+                <Button size="sm" variant="outline" onPress={() => setHandoverOpen(true)} className="flex-row items-center gap-1.5">
+                  <CheckCircle2 size={14} color={colors.success} />
+                  <Text className="text-xs">Catat diterima</Text>
+                </Button>
+              ) : null}
+              {!cancelled && can("delivery-notes", "U") ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onPress={() => router.push(`/delivery-notes/new?id=${row.id}${matchedSo?.id ? `&soId=${matchedSo.id}` : ""}` as any)}
+                  className="flex-row items-center gap-1.5"
+                >
+                  <Pencil size={13} color={colors.text} />
+                  <Text className="text-xs">{status === "Menunggu pengiriman" && hasGoods ? "Siapkan barang / Edit" : "Edit Surat Jalan"}</Text>
+                </Button>
+              ) : null}
+            </View>
+          </View>
+
+          <View className="flex-row flex-wrap gap-x-4">
+            {info.map((r) => (
+              <View key={r.label} className="flex-row items-start gap-2.5 py-1.5 flex-1 min-w-[220px]">
+                <r.icon size={15} color={colors.muted} style={{ marginTop: 2 }} />
+                <View className="flex-1">
+                  <Text className="text-[11px] text-muted-foreground">{r.label}</Text>
+                  <Text className="text-sm text-foreground">{r.value}</Text>
+                  {r.sub ? <Text className="text-[11px] text-muted-foreground">{r.sub}</Text> : null}
+                </View>
+                {r.onEdit ? (
+                  <Pressable onPress={r.onEdit} className="self-center px-1">
+                    <Text className="text-xs font-semibold text-primary">Ubah</Text>
+                  </Pressable>
+                ) : null}
               </View>
+            ))}
+          </View>
+
+          {matchedSo || matchedInvoice ? (
+            <View className="flex-row flex-wrap gap-2 pt-1 border-t border-border/60">
+              {matchedSo ? (
+                <Pressable onPress={() => router.push(`/po-client/${matchedSo.id}` as any)} className="flex-row items-center gap-1.5 rounded-full border border-border px-3 py-1.5">
+                  <ShoppingCart size={12} color={colors.primary} />
+                  <Text className="text-xs text-primary">SO {matchedSo.nomorSo || matchedSo.nomor || matchedSo.id}</Text>
+                </Pressable>
+              ) : null}
+              {matchedInvoice ? (
+                <Pressable onPress={() => router.push(`/invoices/${matchedInvoice.id}` as any)} className="flex-row items-center gap-1.5 rounded-full border border-border px-3 py-1.5">
+                  <FileText size={12} color={colors.primary} />
+                  <Text className="text-xs text-primary">Invoice {matchedInvoice.nomor || matchedInvoice.id}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      </Panel>
+
+      {/* Barang */}
+      <Panel title={hasGoods ? `Barang (${items.length ? `${items.length} baris · ${totalQty} unit` : "belum diisi"})` : "Tanpa barang"}>
+        {!hasGoods ? (
+          <Text className="text-muted-foreground text-sm">Surat jalan penugasan (survey, meeting, instalasi) tanpa membawa barang.</Text>
+        ) : items.length === 0 ? (
+          <Text className="text-muted-foreground text-sm">{row.barang && row.barang !== "-" ? row.barang : "Daftar barang belum diisi — tekan Siapkan barang."}</Text>
+        ) : (
+          <View className="border border-border rounded-xl overflow-hidden">
+            {(showAllItems ? items : items.slice(0, 8)).map((it: any, idx: number) => {
+              const prod = it.product;
+              const snText = Array.isArray(it.serials) ? it.serials.filter(Boolean).join(", ") : it.serials ? String(it.serials).trim() : "";
+              return (
+                <View key={it.id ?? idx} className={`px-3 py-2.5 flex-row items-center gap-3 ${idx > 0 ? "border-t border-border/60" : ""}`}>
+                  <View className="flex-1">
+                    <Text className="text-sm text-foreground" numberOfLines={1}>
+                      {prod?.name ?? it.name ?? it.note ?? "Barang"}
+                    </Text>
+                    <Text className="text-[11px] text-muted-foreground" numberOfLines={2}>
+                      {snText ? `SN: ${snText}` : prod?.hasSerial ? "SN belum diisi" : prod?.sku || "Tanpa SN"}
+                    </Text>
+                  </View>
+                  <Text className="text-sm font-semibold text-foreground">
+                    {it.qty} {prod?.unit ?? "unit"}
+                  </Text>
+                </View>
+              );
+            })}
+            {items.length > 8 ? (
+              <Pressable onPress={() => setShowAllItems((v) => !v)} className="py-2 items-center border-t border-border/60">
+                <Text className="text-xs font-semibold text-primary">{showAllItems ? "Ringkas" : `Lihat semua (${items.length})`}</Text>
+              </Pressable>
             ) : null}
           </View>
         )}
       </Panel>
 
       <Panel
-        title="Laporan Hasil Kunjungan & Serah Terima Lapangan"
-        subtitle="Dokumentasi penerimaan barang di lokasi klien beserta tanda tangan atau foto bukti."
-        right={
-          !isDelivered && (user!.role === "super_admin" || user!.role === "teknisi" || user!.role === "pm" || user!.role === "bos" || user!.role === "finance" || user!.role === "procurement") ? (
-            <Button size="sm" onPress={() => setHandoverOpen(true)} className="flex-row items-center gap-1">
-              <CheckCircle2 size={14} color={colors.background} />
-              <Text className="text-xs">Catat Tanda Terima</Text>
-            </Button>
-          ) : undefined
-        }
+        title="Serah Terima"
+        subtitle="Bukti barang diterima di lokasi: nama penerima + foto surat jalan yang sudah ditandatangani"
       >
         {isDelivered ? (
           <View className="bg-success/10 border-success/30 rounded-xl border p-3.5 gap-2.5">
@@ -312,11 +560,10 @@ export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: 
               const isPdf = mimeType === "application/pdf" || /\.pdf$/i.test(originalName);
               const isImage = !imgError && (mimeType.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif)$/i.test(originalName) || (!isPdf && !mimeType));
               const displayName = originalName || (isPdf ? `surat-jalan-${row.nomor || row.id}.pdf` : `bukti-tanda-terima-${row.id}.jpg`);
-              const fileUrl = `${apiBase()}/files/${fileId}`;
+              const fileUrl = authFileUrl(fileId);
 
               const handleOpenFile = () => {
-                if (typeof window !== "undefined") window.open(fileUrl, "_blank");
-                else Linking.openURL(fileUrl).catch(() => {});
+                openFilePreview({ url: fileUrl, fileName: displayName, mimeType: mimeType || undefined });
               };
 
               return (
@@ -324,14 +571,17 @@ export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: 
                   <Text className="text-[11px] text-muted-foreground font-medium">Dokumen Bukti Tanda Terima / Scan Surat Jalan:</Text>
                   {isImage ? (
                     <View className="rounded-xl border border-border bg-panel overflow-hidden max-w-sm">
-                      <Pressable onPress={() => setPreviewOpen(true)} className="relative group bg-muted/10 items-center justify-center">
+                      <Pressable onPress={handleOpenFile} className="relative group bg-muted/10 items-center justify-center">
                         <Image
                           source={{ uri: fileUrl }}
                           style={{ width: "100%", height: 160 }}
                           resizeMode="contain"
                           onError={() => setImgError(true)}
                         />
-                        <View className="absolute inset-0 bg-black/0 hover:bg-black/10 items-center justify-center transition-colors">
+                        <View
+                          pointerEvents="none"
+                          className="absolute inset-0 bg-black/0 hover:bg-black/10 items-center justify-center transition-colors"
+                        >
                           <View className="bg-black/60 rounded-full px-2.5 py-1 flex-row items-center gap-1 opacity-90">
                             <Eye size={12} color="#ffffff" />
                             <Text className="text-white text-[11px] font-medium">Klik perbesar</Text>
@@ -389,8 +639,7 @@ export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: 
         ) : (
           <View className="gap-2">
             <Text className="text-xs text-muted-foreground leading-relaxed">
-              Surat jalan sedang dalam perjalanan menuju lokasi: <b>{row.tujuan}</b>.
-              Setelah teknisi menyerahkan barang kepada pihak klien, catat tanda terima untuk menyelesaikan surat jalan.
+              Belum diterima. Setelah barang diserahkan di {row.tujuan}, tekan &quot;Catat diterima&quot; di atas dan lampirkan foto surat jalan yang sudah ditandatangani penerima.
             </Text>
           </View>
         )}
@@ -399,9 +648,31 @@ export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: 
       <DocumentationPhotosPanel
         kind="delivery-note"
         entityId={row.id}
-        title="Foto Bukti Serah Terima & Dokumentasi Surat Jalan"
-        subtitle="Lampirkan foto penerimaan barang di lokasi tujuan dan unduh PDF kompilasi resmi."
+        title="Foto Pengiriman"
+        subtitle="Foto barang & penerimaan di lokasi."
       />
+
+      {/* Modal Ubah Pengirim */}
+      <Dialog open={!!senderVal} onOpenChange={(v) => !v && setSenderVal(null)}>
+        <DialogContent className="w-[94vw] sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Ubah Pengirim</DialogTitle>
+          </DialogHeader>
+          {senderVal ? (
+            <View className="py-2">
+              <SenderFields value={senderVal} onChange={setSenderVal} />
+            </View>
+          ) : null}
+          <DialogFooter>
+            <Button variant="outline" onPress={() => setSenderVal(null)} disabled={savingSender}>
+              <Text>Batal</Text>
+            </Button>
+            <Button onPress={saveSender} disabled={savingSender}>
+              <Text className="text-white font-semibold">{savingSender ? "Menyimpan..." : "Simpan"}</Text>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Modal Catat Tanda Terima Lapangan */}
       <Dialog open={handoverOpen} onOpenChange={setHandoverOpen}>
@@ -444,11 +715,12 @@ export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: 
               />
             </View>
             <FileUploader
-              label="Upload DO / Surat Jalan yang Sudah Di-TTD Kedua Pihak (Gambar / PDF)"
+              label="Upload DO / Surat Jalan yang Sudah Di-TTD Kedua Pihak (Wajib) *"
               kind="semua"
               accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.webp"
               allowedExtensions={["jpg", "jpeg", "png", "webp", "pdf"]}
               category="surat-jalan"
+              handleRef={(h) => { fileUploaderRef.current = h; }}
               autoFlush
               onUploaded={(id) => setHandoverFileId(id)}
             />
@@ -471,11 +743,10 @@ export function DeliveryNotesExtras({ row, onRefresh }: { row: Row; onRefresh?: 
         const originalName = (row as any).scanFileName || scanFile?.originalName || "";
         const isPdf = mimeType === "application/pdf" || /\.pdf$/i.test(originalName);
         const displayName = originalName || (isPdf ? `surat-jalan-${row.nomor || row.id}.pdf` : `bukti-tanda-terima-${row.id}.jpg`);
-        const fileUrl = `${apiBase()}/files/${fileId}`;
+        const fileUrl = authFileUrl(fileId);
 
         const handleOpenFile = () => {
-          if (typeof window !== "undefined") window.open(fileUrl, "_blank");
-          else Linking.openURL(fileUrl).catch(() => {});
+          openFilePreview({ url: fileUrl, fileName: displayName, mimeType: mimeType || undefined });
         };
 
         return (

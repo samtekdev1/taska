@@ -1,15 +1,18 @@
 import * as React from "react";
-import { View, Pressable, Platform, ScrollView } from "react-native";
-import { Upload, Eye, Edit3, FileText } from "lucide-react-native";
+import { View, Pressable, Platform, ScrollView, Linking } from "react-native";
+import { Upload, Eye, Edit3, FileText, ExternalLink } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Text } from "@/components/ui/text";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { FormField } from "@/components/taska/basics";
-import { StatusBadge } from "@/components/taska/status-badge";
-import { DatePicker, SearchableSelect } from "@/components/taska/dialogs";
+import { FormField } from "@/components/akuntra/basics";
+import { StatusBadge } from "@/components/akuntra/status-badge";
+import { DatePicker, SearchableSelect, UserSelect } from "@/components/akuntra/dialogs";
+import { FileUploader, type FileUploaderHandle } from "@/components/akuntra/file-uploader";
 import { useApp } from "@/store/app-store";
+import { openFilePreview } from "@/components/akuntra/file-preview-modal";
+import { apiBase, authFileUrl } from "@/services/api";
 import { tanggal } from "@/lib/format";
 import { colors } from "@/tokens";
 import { type Row } from "@/constants/modules";
@@ -29,7 +32,8 @@ export function TaskDetailDialog({
   onOpenChange: (v: boolean) => void;
   onSaved?: (updatedTask: Row) => void;
 }) {
-  const { data, patchRow, toast } = useApp();
+  const { data, can, patchRow, toast } = useApp();
+  const canSetDeadline = can("projects", "C");
   const [prevKey, setPrevKey] = React.useState<string | null>(null);
   const [editing, setEditing] = React.useState(false);
   const [editorTab, setEditorTab] = React.useState<"write" | "preview">("write");
@@ -39,8 +43,11 @@ export function TaskDetailDialog({
   const [pic, setPic] = React.useState("");
   const [tenggat, setTenggat] = React.useState("");
   const [status, setStatus] = React.useState("TODO");
+  const [proofFileId, setProofFileId] = React.useState<number | null>(null);
+  const [completionNote, setCompletionNote] = React.useState("");
 
   const fileInputRef = React.useRef<any>(null);
+  const fileUploaderRef = React.useRef<FileUploaderHandle | null>(null);
 
   const liveTask = React.useMemo(() => {
     if (!task) return null;
@@ -73,6 +80,8 @@ export function TaskDetailDialog({
       setPic(String(active.pic ?? ""));
       setTenggat(String(active.tenggat ?? ""));
       setStatus(String(active.status ?? "TODO"));
+      setProofFileId((active.proofFileId || active.bastFileId || active.fileId) ? Number(active.proofFileId || active.bastFileId || active.fileId) : null);
+      setCompletionNote(String(active.completionNote ?? ""));
     }
   }
 
@@ -86,16 +95,32 @@ export function TaskDetailDialog({
       toast("Nama tugas wajib diisi", "danger");
       return;
     }
+
+    let finalFid = proofFileId;
+    if (!finalFid && fileUploaderRef.current?.hasStaged()) {
+      try {
+        finalFid = await fileUploaderRef.current.flush();
+      } catch {}
+    }
+
+    if (status === "DONE" && !finalFid && !liveTask?.proofFileId && !task?.proofFileId && !liveTask?.bastFileId && !task?.bastFileId && !liveTask?.fileId && !task?.fileId) {
+      toast("Bukti selesai tugas (foto/dokumen) wajib diunggah sebelum status dapat diubah ke DONE", "danger");
+      return;
+    }
+
     setSaving(true);
     try {
       const patch = {
         nama: nama.trim(),
         deskripsi: deskripsi.trim(),
         pic,
-        tenggat: tenggat || undefined,
+        ...(canSetDeadline ? { tenggat: tenggat || undefined } : {}),
         status,
+        ...(finalFid ? { proofFileId: finalFid, fileId: finalFid } : {}),
+        ...(status === "DONE" ? { completionNote: completionNote.trim() } : {}),
       };
-      await patchRow("tasks", task!.id, patch);
+      const ok = await patchRow("tasks", task!.id, patch);
+      if (!ok) return;
       toast("Tugas berhasil diperbarui");
       setEditing(false);
       onSaved?.({ ...task!, ...patch });
@@ -198,14 +223,60 @@ export function TaskDetailDialog({
             </View>
 
             <FormField label="PIC">
-              <SearchableSelect value={pic} onChange={setPic} options={userNames} placeholder="Pilih PIC" />
+              <UserSelect
+                value={pic}
+                onChange={(u) => setPic(u?.name || u?.nama || "")}
+                placeholder="Pilih PIC..."
+                title="Pilih PIC Tugas"
+              />
             </FormField>
-            <FormField label="Tenggat Waktu">
-              <DatePicker value={tenggat} onChange={setTenggat} />
+            <FormField
+              label="Tenggat Waktu"
+              hint={canSetDeadline ? undefined : "Hanya peran dengan akses buat proyek (seperti PM) yang dapat mengatur tenggat waktu"}
+            >
+              {canSetDeadline ? (
+                <DatePicker value={tenggat} onChange={setTenggat} />
+              ) : (
+                <View className="bg-muted/30 border-border h-11 justify-center rounded-lg border px-3">
+                  <Text className="text-sm text-muted-foreground">
+                    {tenggat ? tanggal(tenggat) : "Belum ditentukan"}
+                  </Text>
+                </View>
+              )}
             </FormField>
             <FormField label="Status">
               <SearchableSelect value={status} onChange={setStatus} options={STATUSES} />
             </FormField>
+
+            {status === "DONE" && (
+              <View className="gap-1 mt-1 p-3 rounded-xl border border-primary/30 bg-primary/5">
+                <Text className="text-xs font-semibold text-foreground">
+                  Bukti Selesai Tugas (Wajib untuk Status DONE) *
+                </Text>
+                <Text className="text-[11px] text-muted-foreground mb-1.5">
+                  Lampirkan foto hasil pekerjaan, screenshot pengujian, atau dokumen serah terima pekerjaan.
+                </Text>
+                <FileUploader
+                  label="Upload Bukti Selesai (Foto / Dokumen / PDF) *"
+                  kind="semua"
+                  accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.webp"
+                  allowedExtensions={["jpg", "jpeg", "png", "webp", "pdf"]}
+                  category="task-proof"
+                  handleRef={(h) => { fileUploaderRef.current = h; }}
+                  autoFlush
+                  onUploaded={(id) => setProofFileId(id)}
+                />
+                <View className="gap-1 mt-2">
+                  <Text className="text-xs font-medium text-muted-foreground">Catatan Penyelesaian (Opsional)</Text>
+                  <Textarea
+                    value={completionNote}
+                    onChangeText={setCompletionNote}
+                    placeholder="Contoh: Pekerjaan selesai dites normal, dokumentasi terlampir..."
+                    numberOfLines={3}
+                  />
+                </View>
+              </View>
+            )}
           </View>
         ) : (
           <View className="gap-3 py-1">
@@ -231,6 +302,42 @@ export function TaskDetailDialog({
               <Text className="text-xs text-muted-foreground">Tenggat: {(tenggat || liveTask?.tenggat || task.tenggat) ? tanggal(tenggat || liveTask?.tenggat || task.tenggat) : "-"}</Text>
               <Text className="text-xs text-muted-foreground">Perlu pembelian barang: {(liveTask?.perluBarang ?? task.perluBarang) ? "Ya" : "Tidak"}</Text>
             </View>
+            {(() => {
+              const resolvedNote = String(completionNote || liveTask?.completionNote || task.completionNote || "").trim();
+              if (!resolvedNote) return null;
+              return (
+                <View className="gap-1.5 p-3 rounded-xl border border-primary/25 bg-primary/5">
+                  <Text className="text-xs font-semibold text-foreground">Catatan Penyelesaian</Text>
+                  <Text className="text-xs text-foreground leading-5">{resolvedNote}</Text>
+                </View>
+              );
+            })()}
+            {(liveTask?.proofFileId || task.proofFileId || liveTask?.bastFileId || task.bastFileId || liveTask?.fileId || task.fileId) ? (() => {
+              const fid = liveTask?.proofFileId || task.proofFileId || liveTask?.bastFileId || task.bastFileId || liveTask?.fileId || task.fileId;
+              const fileUrl = authFileUrl(fid);
+              return (
+                <View className="gap-1.5 p-3 rounded-xl border border-border bg-card">
+                  <Text className="text-xs font-semibold text-foreground">Bukti Selesai Tugas (Lampiran)</Text>
+                  <View className="flex-row items-center justify-between">
+                    <View className="flex-row items-center gap-2 flex-1 mr-2">
+                      <FileText size={16} color={colors.primary} />
+                      <Text className="text-xs text-foreground font-medium truncate" numberOfLines={1}>
+                        Bukti Selesai #{fid}
+                      </Text>
+                    </View>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2.5 flex-row items-center gap-1"
+                      onPress={() => openFilePreview({ url: fileUrl, title: `Bukti Selesai #${fid}` })}
+                    >
+                      <ExternalLink size={12} color={colors.textSecondary} />
+                      <Text className="text-xs">Buka Bukti</Text>
+                    </Button>
+                  </View>
+                </View>
+              );
+            })() : null}
             {subTasks.length > 0 ? (
               <View className="gap-1">
                 <Text className="text-xs font-semibold">Sub-tugas ({subTasks.length})</Text>

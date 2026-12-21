@@ -7,9 +7,10 @@ import { Text } from "@/components/ui/text";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Panel, FormField } from "@/components/taska/basics";
-import { StatusBadge } from "@/components/taska/status-badge";
-import { FileUploader, type FileUploaderHandle } from "@/components/taska/file-uploader";
+import { SearchableSelect } from "@/components/akuntra/dialogs";
+import { Panel, FormField } from "@/components/akuntra/basics";
+import { StatusBadge } from "@/components/akuntra/status-badge";
+import { FileUploader, type FileUploaderHandle } from "@/components/akuntra/file-uploader";
 import { useApp } from "@/store/app-store";
 import { colors } from "@/tokens";
 import { type Row } from "@/constants/modules";
@@ -17,20 +18,34 @@ import { Line } from "@/modules/shared/line";
 
 export function ReceivingExtras({ row }: { row: Row }) {
   const router = useRouter();
-  const { data, addRow, patchRow, setStatus, toast } = useApp();
+  const { addRow, patchRow, refreshModule, toast, data } = useApp();
+  const warehouses = React.useMemo(() => (data.warehouses ?? []) as any[], [data.warehouses]);
   const [issueOpen, setIssueOpen] = React.useState(false);
   const [issueType, setIssueType] = React.useState<"Rusak Fisik" | "Cacat Fungsi" | "Salah Tipe" | "Kurang Kuantitas">("Rusak Fisik");
   const [issueItem, setIssueItem] = React.useState<string>(row.item ? (String(row.item).split(",")[0] ?? "") : "");
   const [issueQty, setIssueQty] = React.useState("1");
   const [issueNotes, setIssueNotes] = React.useState("");
-  const [issueSolusi, setIssueSolusi] = React.useState("Retur Tukar Baru ke Supplier");
+  const [issueSolusi, setIssueSolusi] = React.useState("Retur Tukar Baru ke Pemasok");
   const [issueFileId, setIssueFileId] = React.useState<number | null>(null);
 
   // State untuk Dialog Penerimaan Barang Cepat
   const [processOpen, setProcessOpen] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [processNotes, setProcessNotes] = React.useState(row.conditionNote ? String(row.conditionNote) : "");
-  const receiveFileHandle = React.useRef<FileUploaderHandle | null>(null);
+  const [receiveWarehouseId, setReceiveWarehouseId] = React.useState<string>(() => {
+    if (row.warehouseId) return String(row.warehouseId);
+    const byName = warehouses.find((w) => String(w.nama ?? "") === String(row.warehouse ?? ""));
+    if (byName?.id) return String(byName.id);
+    return "";
+  });
+  // Jika data gudang baru termuat setelah modal dirender, tetap pilih otomatis saat hanya ada satu gudang.
+  const effectiveWarehouseId =
+    receiveWarehouseId || (warehouses.length === 1 ? String(warehouses[0]?.id ?? "") : "");
+  const selectedWarehouseName =
+    warehouses.find((w) => String(w.id) === effectiveWarehouseId)?.nama ?? "";
+  const isProjectReceiving = !!row.projectId;
+  const receiveDoFileHandle = React.useRef<FileUploaderHandle | null>(null);
+  const receivePhotoFileHandle = React.useRef<FileUploaderHandle | null>(null);
 
   const isPending =
     row.status === "Menunggu penerimaan" ||
@@ -108,8 +123,8 @@ export function ReceivingExtras({ row }: { row: Row }) {
             item: (String(row.item).split(",")[0] ?? "Perangkat") as string,
             qty: 1,
             notes: "Casing penyok saat unboxing dari ekspedisi",
-            solusi: "Retur Tukar Baru ke Supplier",
-            status: "Diproses Supplier",
+            solusi: "Retur Tukar Baru ke Pemasok",
+            status: "Diproses Pemasok",
           },
         ]
       : []),
@@ -118,6 +133,17 @@ export function ReceivingExtras({ row }: { row: Row }) {
   async function handleConfirmReceive() {
     setIsSubmitting(true);
     try {
+      if (!isProjectReceiving && !effectiveWarehouseId) {
+        toast(
+          warehouses.length === 0
+            ? "Belum ada gudang aktif. Tambahkan gudang dulu di Master Data > Gudang, lalu ulangi penerimaan."
+            : "Pilih gudang penerima terlebih dahulu",
+          "danger",
+        );
+        setIsSubmitting(false);
+        return;
+      }
+
       // Validasi SN jika ada produk ber-SN: jumlah SN yang dimasukkan harus sama persis dengan kuantitas (qty)
       for (const item of receiveItems) {
         if (item.hasSerial) {
@@ -141,8 +167,15 @@ export function ReceivingExtras({ row }: { row: Row }) {
         }
       }
 
-      const uploadedFileId = (await receiveFileHandle.current?.flush()) ?? undefined;
-      const effectiveFileId = uploadedFileId ?? (row.fileId ? Number(row.fileId) : undefined);
+      const uploadedDoFileId = (await receiveDoFileHandle.current?.flush()) ?? undefined;
+      const uploadedPhotoFileId = (await receivePhotoFileHandle.current?.flush()) ?? undefined;
+      const fallbackDoFileId =
+        row.receiptFileId ??
+        (row.photoFileId ? undefined : row.fileId);
+      const effectiveDoFileId =
+        uploadedDoFileId ?? (fallbackDoFileId ? Number(fallbackDoFileId) : undefined);
+      const effectivePhotoFileId =
+        uploadedPhotoFileId ?? (row.photoFileId ? Number(row.photoFileId) : undefined);
 
       const payloadItems = receiveItems.map((it) => {
         const sns = it.snInput
@@ -157,41 +190,22 @@ export function ReceivingExtras({ row }: { row: Row }) {
         };
       });
 
-      await patchRow("receiving", row.id, {
+      const ok = await patchRow("receiving", row.id, {
         status: "DITERIMA",
+        ...(effectiveWarehouseId ? { warehouseId: Number(effectiveWarehouseId) } : {}),
         conditionNote: processNotes || row.conditionNote,
         items: payloadItems,
-        ...(effectiveFileId ? { fileId: effectiveFileId, receiptFileId: effectiveFileId, photoFileId: effectiveFileId } : {}),
+        ...(effectiveDoFileId ? { fileId: effectiveDoFileId, receiptFileId: effectiveDoFileId } : {}),
+        ...(effectivePhotoFileId ? { photoFileId: effectivePhotoFileId } : {}),
       });
+      // Pesan error sudah ditampilkan oleh patchRow; jangan lanjut dengan pesan sukses.
+      if (!ok) return;
 
-      // Update Purchase Request jika ada relasi
-      const rawReqId = row.requestId || row.requestNumber;
-      const targetReq = (data["purchase-requests"] ?? []).find(
-        (r: Row) => String(r.id) === String(rawReqId) || r.nomor === rawReqId
-      );
-      const effReqId = targetReq?.id ?? (rawReqId && !isNaN(Number(rawReqId)) ? rawReqId : null);
-      if (effReqId) {
-        await patchRow("purchase-requests", String(effReqId), {
-          status: "DITERIMA",
-          ...(effectiveFileId ? { doFileId: effectiveFileId } : {}),
-        }).catch(() => {});
-      }
-
-      // Update Supplier PO jika ada relasi langsung atau via Request
-      const targetPoId =
-        row.supplierPoId && String(row.supplierPoId) !== "-"
-          ? String(row.supplierPoId)
-          : effReqId
-          ? (data["supplier-pos"] ?? []).find((p: Row) => String(p.requestId) === String(effReqId))?.id
-          : undefined;
-
-      if (targetPoId) {
-        await patchRow("supplier-pos", String(targetPoId), {
-          pengiriman: "Sampai",
-          ...(effectiveFileId ? { doFileId: effectiveFileId } : {}),
-        }).catch(() => {});
-        await setStatus("supplier-pos", String(targetPoId), "Sampai").catch(() => {});
-      }
+      // Status Request (Diterima), status pengiriman PO (Sampai), dan file DO di Request/PO
+      // diperbarui otomatis oleh server saat stok dicatat. Dulu layar ini mengirim ulang 3 perubahan itu
+      // sendiri, dan ketiganya ditolak server -> muncul banyak pesan error padahal penerimaan berhasil.
+      void refreshModule("purchase-requests");
+      void refreshModule("supplier-pos");
 
       setProcessOpen(false);
       toast("Penerimaan barang berhasil diproses! Stok gudang telah bertambah.");
@@ -216,7 +230,7 @@ export function ReceivingExtras({ row }: { row: Row }) {
       qty: qNum,
       notes: issueNotes.trim(),
       solusi: issueSolusi,
-      status: "Menunggu Tindakan Supplier",
+      status: "Menunggu Tindakan Pemasok",
     };
     setIssueList([newIssue, ...issueList]);
     addRow("damage-reports", {
@@ -276,11 +290,11 @@ export function ReceivingExtras({ row }: { row: Row }) {
 
       <Panel title="Rincian Penerimaan Barang">
         <Line left="Barang Diterima" right={<Text className="font-semibold">{row.item}</Text>} />
-        <Line left="Nomor PO Supplier" right={<Text className="text-text-secondary">{row.po}</Text>} />
+        <Line left="Nomor PO Pemasok" right={<Text className="text-text-secondary">{row.po}</Text>} />
         {row.requestNumber && row.requestNumber !== "-" && (
-          <Line left="Ref Request Barang" right={<Text className="text-primary font-medium">{row.requestNumber}</Text>} />
+          <Line left="Ref Permintaan Barang" right={<Text className="text-primary font-medium">{row.requestNumber}</Text>} />
         )}
-        <Line left="Supplier" right={<Text className="text-text-secondary">{row.supplier}</Text>} />
+        <Line left="Pemasok" right={<Text className="text-text-secondary">{row.supplier}</Text>} />
         <Line left="Petugas Penerima" right={<Text className="text-text-secondary">{row.penerima}</Text>} />
         <Line left="Status Penerimaan" right={<StatusBadge status={row.status} />} />
         {row.conditionNote ? <Line left="Catatan Kondisi" right={<Text className="text-text-secondary">{row.conditionNote}</Text>} /> : null}
@@ -371,6 +385,28 @@ export function ReceivingExtras({ row }: { row: Row }) {
                 <Text className="text-xs text-primary font-medium">Ref Request: {row.requestNumber}</Text>
               )}
             </View>
+
+            <FormField
+              label={isProjectReceiving ? "Gudang Penerima (opsional)" : "Gudang Penerima"}
+              required={!isProjectReceiving}
+              hint={
+                isProjectReceiving
+                  ? "Penerimaan proyek bisa langsung dibebankan ke proyek. Pilih gudang bila barang fisik tetap disimpan di gudang."
+                  : warehouses.length === 0
+                    ? "Belum ada gudang. Tambahkan dulu di Master Data > Gudang."
+                    : undefined
+              }
+            >
+              <SearchableSelect
+                value={selectedWarehouseName}
+                onChange={(name) => {
+                  const wh = warehouses.find((w) => String(w.nama ?? "") === name);
+                  setReceiveWarehouseId(wh?.id ? String(wh.id) : "");
+                }}
+                options={warehouses.map((w) => String(w.nama ?? ""))}
+                placeholder={warehouses.length === 0 ? "Belum ada gudang" : "Pilih gudang penerima..."}
+              />
+            </FormField>
 
             <View className="gap-2.5">
               <Text className="text-xs font-bold text-foreground">Daftar Barang yang Diterima:</Text>
@@ -464,14 +500,30 @@ export function ReceivingExtras({ row }: { row: Row }) {
               />
             </FormField>
 
-            <FileUploader
-              label="Upload Foto DO / Surat Jalan / Bukti Fisik"
-              kind="semua"
-              accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.webp"
-              allowedExtensions={["jpg", "jpeg", "png", "webp", "pdf"]}
-              category="penerimaan"
-              handleRef={(h) => { receiveFileHandle.current = h; }}
-            />
+            <View className="rounded-xl border border-border/70 bg-panel/40 p-3 gap-3">
+              <View>
+                <Text className="text-xs font-semibold text-foreground">Dokumen Penerimaan</Text>
+                <Text className="text-[11px] text-muted-foreground mt-0.5">
+                  File DO dan foto kondisi barang disimpan terpisah, tidak saling menimpa.
+                </Text>
+              </View>
+              <FileUploader
+                label="Upload File DO / Surat Jalan / Tanda Terima"
+                kind="semua"
+                accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.webp"
+                allowedExtensions={["jpg", "jpeg", "png", "webp", "pdf"]}
+                category="penerimaan"
+                handleRef={(h) => { receiveDoFileHandle.current = h; }}
+              />
+              <FileUploader
+                label="Upload Foto Kondisi Barang"
+                kind="foto"
+                accept="image/*,.jpg,.jpeg,.png,.webp"
+                allowedExtensions={["jpg", "jpeg", "png", "webp"]}
+                category="penerimaan-kondisi"
+                handleRef={(h) => { receivePhotoFileHandle.current = h; }}
+              />
+            </View>
           </ScrollView>
 
           <DialogFooter>
@@ -534,7 +586,7 @@ export function ReceivingExtras({ row }: { row: Row }) {
               <Input
                 value={issueSolusi}
                 onChangeText={setIssueSolusi}
-                placeholder="Contoh: Retur Tukar Baru / Potong Invoice"
+                placeholder="Contoh: Retur Tukar Baru / Potong Faktur"
               />
             </View>
 

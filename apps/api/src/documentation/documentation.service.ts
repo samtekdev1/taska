@@ -3,6 +3,7 @@ import { DocumentationPhoto } from "../generated/prisma/client.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { UploadService } from "../upload/upload.service.js";
 import { AuditService } from "../audit/audit.service.js";
+import { SettingsService } from "../settings/settings.service.js";
 import { renderPdf } from "../common/pdf.js";
 import { can, type ModuleKey } from "../rbac/permissions.js";
 import type { RequestUser } from "../common/decorators/current-user.decorator.js";
@@ -14,6 +15,7 @@ const MODULE_FOR: Record<DocKind, ModuleKey> = {
   "delivery-note": "delivery",
   poc: "pocReports",
   visit: "visitReports",
+  maintenance: "maintenanceReports",
 };
 
 const TITLE_FOR: Record<DocKind, string> = {
@@ -22,6 +24,7 @@ const TITLE_FOR: Record<DocKind, string> = {
   "delivery-note": "Laporan Dokumentasi Surat Jalan",
   poc: "Laporan Proof of Concept (POC) / Demo",
   visit: "Laporan Kunjungan & Offline Meeting",
+  maintenance: "Laporan Dokumentasi Maintenance",
 };
 
 type PhotoWithFile = DocumentationPhoto & {
@@ -34,6 +37,7 @@ export class DocumentationService {
     private readonly prisma: PrismaService,
     private readonly upload: UploadService,
     private readonly audit: AuditService,
+    private readonly settings: SettingsService,
   ) {}
 
   private assert(kind: DocKind, user: RequestUser, action: "L" | "C" | "U") {
@@ -79,6 +83,11 @@ export class DocumentationService {
       if (!visit) throw new NotFoundException("Laporan kunjungan tidak ditemukan");
       return { label: `Kunjungan ${visit.number} — ${visit.title}` };
     }
+    if (kind === "maintenance") {
+      const m = await (this.prisma.main as any).maintenanceReport.findUnique({ where: { id: entityId } });
+      if (!m) throw new NotFoundException("Laporan maintenance tidak ditemukan");
+      return { label: `Maintenance ${m.number} — ${m.title}` };
+    }
     const d = await this.prisma.main.deliveryNote.findUnique({ where: { id: entityId } });
     if (!d) throw new NotFoundException("Surat jalan tidak ditemukan");
     return { label: `Surat Jalan ${d.number}` };
@@ -114,13 +123,20 @@ export class DocumentationService {
     };
   }
 
+  private isValidDocFile(file: { kind: string; mimeType: string; originalName?: string | null }) {
+    if (file.kind === "FOTO" || file.kind === "DOKUMEN") return true;
+    if (file.mimeType.startsWith("image/") || file.mimeType === "application/pdf") return true;
+    const ext = (file.originalName || "").split(".").pop()?.toLowerCase();
+    return ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "pdf"].includes(ext || "");
+  }
+
   async attach(kind: DocKind, entityId: number, fileId: number, caption: string | undefined, user: RequestUser) {
     this.assertAttach(kind, user);
     await this.entityExists(kind, entityId);
     const file = await this.prisma.main.file.findUnique({ where: { id: fileId } });
     if (!file) throw new NotFoundException("File tidak ditemukan");
-    if (file.kind !== "FOTO") {
-      throw new BadRequestException("Hanya file ber-kind FOTO yang bisa dijadikan foto dokumentasi");
+    if (!this.isValidDocFile(file)) {
+      throw new BadRequestException("Hanya file gambar (PNG/JPG) atau dokumen PDF yang bisa dijadikan dokumentasi barang bukti");
     }
 
     const row = await this.prisma.main.documentationPhoto.upsert({
@@ -149,6 +165,98 @@ export class DocumentationService {
       mimeType: row.file.mimeType,
       size: row.file.size,
       createdAt: row.createdAt,
+    };
+  }
+
+  async attachMany(
+    kind: DocKind,
+    entityId: number,
+    items: Array<{ fileId: number; caption?: string }>,
+    user: RequestUser,
+  ) {
+    this.assertAttach(kind, user);
+    await this.entityExists(kind, entityId);
+    if (!items || !items.length) {
+      throw new BadRequestException("Daftar file yang dilampirkan tidak boleh kosong");
+    }
+
+    const results = [];
+    for (const item of items) {
+      const file = await this.prisma.main.file.findUnique({ where: { id: item.fileId } });
+      if (!file) continue;
+      if (!this.isValidDocFile(file)) continue;
+
+      const row = await this.prisma.main.documentationPhoto.upsert({
+        where: {
+          entityType_entityId_fileId: { entityType: kind, entityId, fileId: item.fileId },
+        },
+        create: { entityType: kind, entityId, fileId: item.fileId, caption: item.caption ?? null },
+        update: { caption: item.caption ?? null },
+        include: { file: { select: { id: true, originalName: true, mimeType: true, size: true } } },
+      });
+
+      results.push({
+        id: row.id,
+        kind,
+        entityId,
+        fileId: row.fileId,
+        caption: row.caption,
+        url: `/api/files/${row.fileId}`,
+        originalName: row.file.originalName,
+        mimeType: row.file.mimeType,
+        size: row.file.size,
+        createdAt: row.createdAt,
+      });
+    }
+
+    if (results.length > 0) {
+      await this.audit.log({
+        actor: user,
+        action: "LAMPIRKAN_FOTO_DOKUMENTASI",
+        entityType: "documentationPhoto",
+        entityId: results[0].id,
+        detail: `${kind} #${entityId} — ${results.length} berkas bukti dilampirkan`,
+      });
+    }
+
+    return { total: results.length, items: results };
+  }
+
+  async updateCaption(id: number, caption: string | undefined, user: RequestUser) {
+    const row = await this.prisma.main.documentationPhoto.findUnique({
+      where: { id },
+      include: { file: { select: { id: true, originalName: true, mimeType: true, size: true, uploadedById: true } } },
+    });
+    if (!row) throw new NotFoundException("Foto dokumentasi tidak ditemukan");
+    const kind = row.entityType as DocKind;
+    const isUploader = row.file.uploadedById === user.id;
+    if (!isUploader && !["SUPER_ADMIN", "ADMIN", "BOS"].includes(user.role)) {
+      this.assertAttach(kind, user);
+    }
+    const nextCaption = caption?.trim() || null;
+    const updated = await this.prisma.main.documentationPhoto.update({
+      where: { id },
+      data: { caption: nextCaption },
+      include: { file: { select: { id: true, originalName: true, mimeType: true, size: true } } },
+    });
+    await this.audit.log({
+      actor: user,
+      action: "UBAH_CAPTION_DOKUMENTASI",
+      entityType: "documentationPhoto",
+      entityId: id,
+      detail: `${kind} #${row.entityId} — caption="${nextCaption ?? ""}"`,
+    });
+    return {
+      id: updated.id,
+      kind,
+      entityId: updated.entityId,
+      fileId: updated.fileId,
+      caption: updated.caption,
+      url: `/api/files/${updated.fileId}`,
+      originalName: updated.file.originalName,
+      mimeType: updated.file.mimeType,
+      size: updated.file.size,
+      createdAt: updated.createdAt,
     };
   }
 
@@ -185,19 +293,20 @@ export class DocumentationService {
       const s = await this.prisma.main.survey.findUnique({
         where: { id: entityId },
         include: {
-          lead: { include: { customer: { select: { name: true, city: true } } } },
+          lead: { select: { name: true, need: true, customer: { select: { name: true, city: true } } } },
           requester: { select: { name: true } },
           members: { include: { user: { select: { name: true, role: true } } } },
         },
       });
       if (!s) throw new NotFoundException("Survey tidak ditemukan");
+      const needText = s.need?.trim() || s.lead.need?.trim() || "-";
+      content.push(this.sectionBox("Deskripsi Kebutuhan", needText, [0, 0, 0, 10]));
       content.push(
         this.infoTable([
           ["Nomor", `#${s.id}`],
           ["Lead", s.lead.name],
           ["Customer", s.lead.customer?.name ?? "-"],
           ["Lokasi", s.location],
-          ["Kebutuhan", s.need ?? "-"],
           ["Jadwal", s.scheduleAt ? new Date(s.scheduleAt).toLocaleDateString("id-ID") : "-"],
           ["Status", s.status],
           ["Biaya", `Rp${Number(s.cost).toLocaleString("id-ID")}`],
@@ -205,6 +314,9 @@ export class DocumentationService {
           ["Tim", s.members.map((m) => `${m.user.name} (${m.user.role})`).join(", ") || "-"],
         ]),
       );
+      if (s.notes?.trim()) {
+        content.push(this.sectionBox("Hasil Survey / Catatan Teknis", s.notes.trim(), [0, 10, 0, 0]));
+      }
     } else if (kind === "project") {
       const p = await this.prisma.main.project.findUnique({
         where: { id: entityId },
@@ -548,42 +660,135 @@ export class DocumentationService {
       );
     }
 
-    content.push({ text: `Foto (${photos.length})`, fontSize: 12, bold: true, margin: [0, 14, 0, 6] });
+    content.push({ text: `Dokumentasi & Barang Bukti (${photos.length} Berkas)`, fontSize: 12, bold: true, margin: [0, 14, 0, 6] });
     if (!photos.length) {
-      content.push({ text: "Belum ada foto terlampir.", fontSize: 9, color: "#666666" });
+      content.push({ text: "Belum ada foto atau dokumen bukti terlampir.", fontSize: 9, color: "#666666" });
     }
+    const imageCards: Array<{ key: string; caption: string; num: number }> = [];
+    const nonImageBlocks: Record<string, unknown>[] = [];
+    const failedPhotos: string[] = [];
     let i = 0;
     for (const p of photos) {
       const key = `img${i++}`;
-      if (p.file.mimeType === "image/png" || p.file.mimeType === "image/jpeg") {
+      const caption = (p.caption || p.file.originalName || `Foto ${i}`).trim();
+      if (p.file.mimeType.startsWith("image/") || ["png", "jpg", "jpeg", "webp"].includes((p.file.originalName || "").split(".").pop()?.toLowerCase() || "")) {
         try {
           const { buffer } = await this.upload.read(p.fileId);
           images[key] = `data:${p.file.mimeType};base64,${buffer.toString("base64")}`;
-          content.push({ text: p.caption || p.file.originalName, fontSize: 9, bold: true, margin: [0, 8, 0, 2] });
-          content.push({ image: key, width: 400, margin: [0, 0, 0, 4] });
+          imageCards.push({ key, caption, num: imageCards.length + 1 });
         } catch {
-          content.push({ text: `[Foto tidak dapat dimuat: ${p.file.originalName}]`, fontSize: 9, color: "#999999" });
+          failedPhotos.push(p.file.originalName);
         }
+      } else if (p.file.mimeType === "application/pdf" || (p.file.originalName || "").toLowerCase().endsWith(".pdf")) {
+        nonImageBlocks.push({
+          table: {
+            widths: ["*"],
+            body: [
+              [
+                {
+                  stack: [
+                    {
+                      text: [
+                        { text: "DOKUMEN PDF BUKTI: ", bold: true, color: "#dc2626", fontSize: 9.5 },
+                        { text: p.caption ? `${p.caption} ` : "", bold: true, fontSize: 9.5 },
+                        { text: `(${p.file.originalName} — ${(p.file.size / 1024).toFixed(1)} KB)`, fontSize: 8.5, color: "#475569" },
+                      ],
+                    },
+                    {
+                      text: "Dokumen PDF tersimpan sebagai barang bukti resmi. File asli dapat diunduh/dilihat melalui sistem ERP.",
+                      fontSize: 8,
+                      color: "#64748b",
+                      margin: [0, 2, 0, 0],
+                    },
+                  ],
+                  fillColor: "#f8fafc",
+                  borderColor: ["#cbd5e1", "#cbd5e1", "#cbd5e1", "#cbd5e1"],
+                  margin: [4, 4, 4, 4],
+                },
+              ],
+            ],
+          },
+          margin: [0, 4, 0, 6],
+        });
       } else {
-        content.push({
+        nonImageBlocks.push({
           text: `[${p.file.originalName} — format ${p.file.mimeType} tidak mendukung embedding, lihat lampiran asli]`,
           fontSize: 9,
           color: "#999999",
+          margin: [0, 2, 0, 4],
         });
       }
     }
 
+    const baseContentCount = content.length;
+    if (imageCards.length > 0) {
+      const gridRows: Record<string, unknown>[][] = [];
+      for (let idx = 0; idx < imageCards.length; idx += 2) {
+        const pair = imageCards.slice(idx, idx + 2);
+        const rowCells: Record<string, unknown>[] = pair.map((card) => ({
+          stack: [
+            { image: card.key, fit: [230, 185], alignment: "center", margin: [0, 0, 0, 6] },
+            { text: `${card.num}. ${card.caption}`, fontSize: 8.5, bold: true, color: "#1e293b", alignment: "center", lineHeight: 1.25 },
+          ],
+          fillColor: "#ffffff",
+          margin: [4, 6, 4, 6],
+        }));
+        if (rowCells.length === 1) {
+          rowCells.push({ text: "", border: [false, false, false, false] });
+        }
+        gridRows.push(rowCells);
+      }
+      content.push({
+        table: {
+          widths: ["*", "*"],
+          dontBreakRows: true,
+          body: gridRows,
+        },
+        layout: {
+          hLineWidth: () => 0.5,
+          vLineWidth: () => 0.5,
+          hLineColor: () => "#e2e8f0",
+          vLineColor: () => "#e2e8f0",
+          paddingLeft: () => 6,
+          paddingRight: () => 6,
+          paddingTop: () => 4,
+          paddingBottom: () => 4,
+        },
+        margin: [0, 2, 0, 8],
+      });
+    }
+    for (const name of failedPhotos) {
+      content.push({ text: `[Foto tidak dapat dimuat: ${name}]`, fontSize: 9, color: "#999999", margin: [0, 2, 0, 2] });
+    }
+    content.push(...nonImageBlocks);
+
     const entityLabel = await this.entityExists(kind, entityId);
+    const company = await this.settings.getCompanyProfile().catch(() => null);
+    if (!customHeader && company?.name) {
+      customHeader = company.name;
+    }
+    if (!images["headerLogo"] && company?.logoFileId && Number(company.logoFileId) > 0) {
+      try {
+        const logo = await this.upload.read(Number(company.logoFileId));
+        images["headerLogo"] = `data:image/png;base64,${logo.buffer.toString("base64")}`;
+      } catch {}
+    }
+
     const build = (imgs: Record<string, string>, items: Record<string, unknown>[]) => ({
       pageSize: "A4" as const,
       pageMargins: [40, 40, 40, 40] as [number, number, number, number],
       images: imgs,
       content: [
-        { text: TITLE_FOR[kind], fontSize: 14, bold: true, alignment: "center" },
         ...(imgs["headerLogo"]
-          ? [{ image: "headerLogo", width: 90, alignment: "center", margin: [0, 0, 0, 6] }]
+          ? [{ image: "headerLogo", width: 85, alignment: "center", margin: [0, 0, 0, 6] }]
           : []),
-        { text: customHeader || TITLE_FOR[kind], fontSize: 14, bold: true, alignment: "center" },
+        ...(customHeader
+          ? [{ text: customHeader, fontSize: 13, bold: true, alignment: "center", margin: [0, 0, 0, 2] }]
+          : []),
+        ...(company?.address
+          ? [{ text: `${company.address}${company.phone ? ` · Telp: ${company.phone}` : ""}`, fontSize: 8.5, color: "#555555", alignment: "center", margin: [0, 0, 0, 8] }]
+          : []),
+        { text: TITLE_FOR[kind], fontSize: 14, bold: true, alignment: "center" },
         { text: entityLabel.label, fontSize: 10, alignment: "center", margin: [0, 2, 0, 10] },
         ...items,
         {
@@ -595,19 +800,27 @@ export class DocumentationService {
       ],
     });
 
-    const contentNoImg = content.filter(
-      (c) => !(typeof c === "object" && c !== null && "image" in c),
-    );
     let buffer: Buffer;
     try {
       buffer = await renderPdf(build(images, content));
     } catch {
       // Gambar rusak/tidak didukung pdfmake — render tanpa embedding gambar.
-      const fallback = contentNoImg.map((c) =>
-        typeof c === "object" && c !== null && "text" in c && String((c as { text: unknown }).text).startsWith("[Foto")
-          ? c
-          : c,
-      );
+      const fallback: Record<string, unknown>[] = [
+        ...content.slice(0, baseContentCount),
+        ...imageCards.map((c) => ({
+          text: `${c.num}. [Foto tidak dapat disematkan: ${c.caption}]`,
+          fontSize: 9,
+          color: "#64748b",
+          margin: [0, 2, 0, 2],
+        })),
+        ...failedPhotos.map((name) => ({
+          text: `[Foto tidak dapat dimuat: ${name}]`,
+          fontSize: 9,
+          color: "#999999",
+          margin: [0, 2, 0, 2],
+        })),
+        ...nonImageBlocks,
+      ];
       buffer = await renderPdf(build({}, fallback));
     }
 
@@ -615,11 +828,46 @@ export class DocumentationService {
     return { buffer, filename: `dokumentasi-${kind}-${safe}.pdf` };
   }
 
+  private sectionBox(
+    title: string,
+    body: string,
+    margin: [number, number, number, number] = [0, 0, 0, 8],
+  ): Record<string, unknown> {
+    return {
+      table: {
+        widths: ["*"],
+        body: [
+          [
+            {
+              stack: [
+                { text: title, fontSize: 9.5, bold: true, color: "#0f172a", margin: [0, 0, 0, 3] },
+                { text: body, fontSize: 9, color: "#1e293b", lineHeight: 1.35 },
+              ],
+              fillColor: "#f8fafc",
+              margin: [4, 4, 4, 4],
+            },
+          ],
+        ],
+      },
+      layout: {
+        hLineWidth: () => 0.5,
+        vLineWidth: (idx: number) => (idx === 0 ? 2.5 : 0.5),
+        hLineColor: () => "#cbd5e1",
+        vLineColor: (idx: number) => (idx === 0 ? "#0f766e" : "#cbd5e1"),
+        paddingLeft: () => 6,
+        paddingRight: () => 6,
+        paddingTop: () => 4,
+        paddingBottom: () => 4,
+      },
+      margin,
+    };
+  }
+
   private infoTable(rows: Array<[string, string]>): Record<string, unknown> {
     return {
       table: {
-        widths: [120, "auto"],
-        body: rows.map(([k, v]) => [{ text: k, bold: true }, { text: v }]),
+        widths: [120, "*"],
+        body: rows.map(([k, v]) => [{ text: k, bold: true, color: "#334155" }, { text: v, color: "#0f172a" }]),
       },
       layout: "lightHorizontalLines",
       fontSize: 9,

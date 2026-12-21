@@ -14,6 +14,7 @@ import { AuditService } from "../audit/audit.service.js";
 import type { RequestUser } from "../common/decorators/current-user.decorator.js";
 
 const MAX_ATTEMPTS = 5;
+const MAX_IP_ATTEMPTS = 15;
 const WINDOW_MS = 15 * 60 * 1000;
 
 type RateEntry = { count: number; firstAt: number };
@@ -42,25 +43,38 @@ export class AuthService {
     return createHash("sha256").update(token).digest("hex");
   }
 
-  private checkRate(key: string) {
+  private checkRate(key: string, ipKey?: string) {
     const now = Date.now();
     const entry = this.attempts.get(key);
-    if (!entry || now - entry.firstAt > WINDOW_MS) {
-      this.attempts.set(key, { count: 1, firstAt: now });
-      return;
-    }
-    entry.count += 1;
-    if (entry.count > MAX_ATTEMPTS) {
+    if (entry && now - entry.firstAt <= WINDOW_MS && entry.count >= MAX_ATTEMPTS) {
       throw new HttpException(
-        "Terlalu banyak percobaan login. Coba lagi dalam 15 menit",
+        "Terlalu banyak percobaan login gagal untuk akun ini. Coba lagi dalam 15 menit",
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
+    if (ipKey) {
+      const ipEntry = this.attempts.get(ipKey);
+      if (ipEntry && now - ipEntry.firstAt <= WINDOW_MS && ipEntry.count >= MAX_IP_ATTEMPTS) {
+        throw new HttpException(
+          "Terlalu banyak percobaan login gagal dari perangkat/jaringan ini. Coba lagi dalam 15 menit",
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    }
   }
 
-  private fail(key: string) {
-    const entry = this.attempts.get(key);
-    if (!entry) this.attempts.set(key, { count: 1, firstAt: Date.now() });
+  private fail(key: string, ipKey?: string) {
+    const now = Date.now();
+    const bump = (k: string) => {
+      const entry = this.attempts.get(k);
+      if (!entry || now - entry.firstAt > WINDOW_MS) {
+        this.attempts.set(k, { count: 1, firstAt: now });
+      } else {
+        entry.count += 1;
+      }
+    };
+    bump(key);
+    if (ipKey) bump(ipKey);
   }
 
   private clearRate(key: string) {
@@ -68,7 +82,7 @@ export class AuthService {
   }
 
   private async issueTokens(user: { id: number; email: string; name: string; role: string }) {
-    const accessTtl = this.config.get<string>("JWT_ACCESS_TTL") ?? "12h";
+    const accessTtl = this.config.get<string>("JWT_ACCESS_TTL") ?? "1h";
     const refreshTtl = this.config.get<string>("JWT_REFRESH_TTL") ?? "7d";
 
     const accessToken = await this.jwt.signAsync(
@@ -89,14 +103,16 @@ export class AuthService {
   }
 
   async login(email: string, password: string, meta: { ip?: string; userAgent?: string }) {
-    const key = `${email}|${meta.ip ?? "-"}`;
-    this.checkRate(key);
+    const normEmail = String(email || "").trim().toLowerCase();
+    const key = `${normEmail}|${meta.ip ?? "-"}`;
+    const ipKey = meta.ip ? `ip:${meta.ip}` : undefined;
+    this.checkRate(key, ipKey);
 
-    const user = await this.prisma.main.user.findUnique({ where: { email } });
+    const user = await this.prisma.main.user.findUnique({ where: { email: normEmail } });
     const ok = user && user.status === "AKTIF" && (await bcrypt.compare(password, user.passwordHash));
 
     if (!ok) {
-      this.fail(key);
+      this.fail(key, ipKey);
       throw new UnauthorizedException("Email atau password salah");
     }
     this.clearRate(key);
@@ -165,6 +181,9 @@ export class AuthService {
           phone: true,
           position: true,
           department: true,
+          bankName: true,
+          bankAccountNo: true,
+          bankAccountName: true,
           role: true,
           status: true,
           warehouseId: true,
@@ -180,23 +199,48 @@ export class AuthService {
     return { ...row, avatarFileId: avatar?.id ?? null };
   }
 
-  async updateMe(user: RequestUser, dto: { name?: string; phone?: string; avatarFileId?: number }) {
-    if (dto.name?.trim() || dto.phone !== undefined) {
+  async updateMe(
+    user: RequestUser,
+    dto: {
+      name?: string;
+      phone?: string;
+      bankName?: string;
+      bankAccountNo?: string;
+      bankAccountName?: string;
+      avatarFileId?: number;
+    },
+  ) {
+    if (
+      dto.name?.trim() ||
+      dto.phone !== undefined ||
+      dto.bankName !== undefined ||
+      dto.bankAccountNo !== undefined ||
+      dto.bankAccountName !== undefined
+    ) {
       await this.prisma.main.user.update({
         where: { id: user.id },
         data: {
           ...(dto.name?.trim() ? { name: dto.name.trim() } : {}),
           ...(dto.phone !== undefined ? { phone: dto.phone } : {}),
+          ...(dto.bankName !== undefined ? { bankName: dto.bankName.trim() || null } : {}),
+          ...(dto.bankAccountNo !== undefined ? { bankAccountNo: dto.bankAccountNo.trim() || null } : {}),
+          ...(dto.bankAccountName !== undefined ? { bankAccountName: dto.bankAccountName.trim() || null } : {}),
         },
       });
     }
     if (dto.avatarFileId) {
-      await this.prisma.main.file
-        .update({
-          where: { id: dto.avatarFileId },
-          data: { refType: "user-avatar", refId: String(user.id) },
-        })
-        .catch(() => {});
+      const targetFile = await this.prisma.main.file.findUnique({
+        where: { id: dto.avatarFileId },
+        select: { id: true, uploadedById: true },
+      });
+      if (targetFile && (targetFile.uploadedById === user.id || user.role === "SUPER_ADMIN")) {
+        await this.prisma.main.file
+          .update({
+            where: { id: dto.avatarFileId },
+            data: { refType: "user-avatar", refId: String(user.id) },
+          })
+          .catch(() => {});
+      }
     }
     return this.me(user);
   }
@@ -209,10 +253,16 @@ export class AuthService {
       throw new HttpException("Password lama tidak sesuai", HttpStatus.BAD_REQUEST);
     }
     const passwordHash = await bcrypt.hash(newPassword, 10);
-    await this.prisma.main.user.update({
-      where: { id: user.id },
-      data: { passwordHash },
-    });
+    await this.prisma.main.$transaction([
+      this.prisma.main.user.update({
+        where: { id: user.id },
+        data: { passwordHash },
+      }),
+      this.prisma.main.refreshToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
+    ]);
     return { ok: true };
   }
 

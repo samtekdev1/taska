@@ -4,8 +4,8 @@ import { Text } from "@/components/ui/text";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
-import { FormField } from "@/components/taska/basics";
-import { SearchableSelect, DatePicker, formatThousands } from "@/components/taska/dialogs";
+import { FormField } from "@/components/akuntra/basics";
+import { SearchableSelect, DatePicker, formatThousands } from "@/components/akuntra/dialogs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Plus, Trash2 } from "lucide-react-native";
 import { colors } from "@/tokens";
@@ -41,22 +41,36 @@ export function ManualJournalDialog({
   allAccountsMap,
   onSave,
 }: ManualJournalDialogProps) {
+  const accountOptions = React.useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    Object.values(allAccountsMap).forEach((a) => {
+      if (!a?.code) return;
+      const label = `[${a.code}] ${a.name || a.code}`;
+      if (!seen.has(label)) {
+        seen.add(label);
+        list.push(label);
+      }
+    });
+    return list.sort((a, b) => a.localeCompare(b));
+  }, [allAccountsMap]);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-xl max-h-[90vh]">
-        <DialogHeader>
-          <DialogTitle>Input Ayat Jurnal Manual (Manual Journal Entry)</DialogTitle>
+      <DialogContent className="w-[96vw] max-w-xl max-h-[90vh] p-4 sm:p-6">
+        <DialogHeader className="pr-8">
+          <DialogTitle>Input Ayat Jurnal Manual</DialogTitle>
         </DialogHeader>
 
         <ScrollView className="max-h-[60vh] gap-3 p-1">
-          <View className="flex-row gap-2">
+          <View className="flex-col sm:flex-row gap-2.5">
             <View className="flex-1">
               <FormField label="Tanggal Jurnal" required>
                 <DatePicker value={mjDate} onChange={setMjDate} />
               </FormField>
             </View>
             <View className="flex-1">
-              <FormField label="Nomor Referensi Dokumen (Opsional)">
+              <FormField label="Nomor Referensi (Opsional)">
                 <Input value={mjRef} onChangeText={setMjRef} placeholder="Contoh: BKK-01/X/2026 atau BM-08" />
               </FormField>
             </View>
@@ -106,14 +120,14 @@ export function ManualJournalDialog({
 
                 <SearchableSelect
                   value={`[${line.kodeAkun}] ${allAccountsMap[line.kodeAkun]?.name || line.kodeAkun}`}
-                  options={Object.values(allAccountsMap).map((a) => `[${a.code}] ${a.name}`)}
+                  options={accountOptions}
                   onChange={(val) => {
-                    const m = val.match(/\[(\w+)\]/);
+                    const m = val.match(/\[([^\]]+)\]/);
                     if (m && m[1]) {
                       const next = [...mjLines];
                       const nextLine = next[idx];
                       if (!nextLine) return;
-                      nextLine.kodeAkun = m[1];
+                      nextLine.kodeAkun = m[1].trim();
                       setMjLines(next);
                     }
                   }}

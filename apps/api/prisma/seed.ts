@@ -4,6 +4,7 @@ dotenv.config();
 import { PrismaClient } from "../src/generated/prisma/client.js";
 import { PrismaMariaDb } from "@prisma/adapter-mariadb";
 import bcrypt from "bcryptjs";
+import { ROLE_MATRIX_VERSION, STANDARD_ROLES } from "../src/rbac/role-matrix.js";
 
 function adapter(url: string | undefined) {
   if (!url) throw new Error("DATABASE_URL tidak di-set");
@@ -103,13 +104,13 @@ async function main() {
     await prisma.$executeRawUnsafe(sql).catch(() => {});
   }
 
-  const passwordHash = await bcrypt.hash("taska123", 10);
+  const passwordHash = await bcrypt.hash("akuntra123", 10);
 
   const bos = await prisma.user.upsert({
-    where: { email: "hendra@taska.co.id" },
+    where: { email: "hendra@akuntra.co.id" },
     update: { passwordHash },
     create: {
-      email: "hendra@taska.co.id",
+      email: "hendra@akuntra.co.id",
       passwordHash,
       name: "Hendra",
       position: "Owner",
@@ -119,10 +120,10 @@ async function main() {
   });
 
   const admin = await prisma.user.upsert({
-    where: { email: "admin@taska.co.id" },
+    where: { email: "admin@akuntra.co.id" },
     update: { passwordHash },
     create: {
-      email: "admin@taska.co.id",
+      email: "admin@akuntra.co.id",
       passwordHash,
       name: "Admin",
       position: "Administrator",
@@ -132,10 +133,10 @@ async function main() {
   });
 
   const superAdmin = await prisma.user.upsert({
-    where: { email: "superadmin@taska.co.id" },
+    where: { email: "superadmin@akuntra.co.id" },
     update: { passwordHash },
     create: {
-      email: "superadmin@taska.co.id",
+      email: "superadmin@akuntra.co.id",
       passwordHash,
       name: "Super Admin",
       position: "Super Administrator",
@@ -489,70 +490,119 @@ async function main() {
     category: string;
     normalBalance: string;
     type?: string;
-    parentCode?: string;
+    parentCode?: string | null;
+    isPostable?: boolean;
+    isCash?: boolean;
+    isSystem?: boolean;
   }> = [
-    { code: "1000", name: "Kas & Bank (Header)", category: "Aset Lancar", normalBalance: "DEBIT" },
-    { code: "1000.01", name: "Kas Kecil", category: "Aset Lancar", normalBalance: "DEBIT", type: "cash/bank", parentCode: "1000" },
-    { code: "1000.02", name: "Bank Mandiri PT GMP", category: "Aset Lancar", normalBalance: "DEBIT", type: "cash/bank", parentCode: "1000" },
-    { code: "1100", name: "Piutang (Header)", category: "Aset Lancar", normalBalance: "DEBIT" },
-    { code: "1100.02", name: "Uang Muka Pembelian", category: "Aset Lancar", normalBalance: "DEBIT", type: "account receivable", parentCode: "1100" },
-    { code: "110302", name: "Account Receivable (Piutang Usaha)", category: "Aset Lancar", normalBalance: "DEBIT", type: "account receivable", parentCode: "1100" },
-    { code: "1105", name: "Uang Muka PPh / Pajak Dibayar Dimuka", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset", parentCode: "1100" },
-    { code: "1200", name: "Persediaan barang dagang", category: "Aset Lancar", normalBalance: "DEBIT", type: "inventory" },
-    { code: "1300", name: "Perlengkapan", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset" },
-    { code: "1600", name: "Ppn masukan", category: "Aset Lancar", normalBalance: "DEBIT", type: "other current asset" },
-    { code: "2000", name: "Hutang (Header)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT" },
-    { code: "2100", name: "Ppn Keluaran", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "other current liability", parentCode: "2000" },
-    { code: "210102", name: "Account Payable (Hutang Usaha)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "account payable", parentCode: "2000" },
-    { code: "210202", name: "Advance Sales (Uang Muka Penjualan)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "account payable", parentCode: "2000" },
-    { code: "2103", name: "Hutang Biaya & Reimbursement Operasional", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", parentCode: "2000" },
-    { code: "2104", name: "Hutang PPh Potong / Pungut", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", parentCode: "2000" },
-    { code: "2105", name: "Hutang PPh Pasal 21 (Karyawan)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "other current liability", parentCode: "2000" },
-    { code: "2106", name: "Hutang PPh Pasal 23 (Jasa / Vendor)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "other current liability", parentCode: "2000" },
-    { code: "2107", name: "Hutang BPJS Karyawan", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", type: "other current liability", parentCode: "2000" },
-    { code: "3000", name: "Modal (Header)", category: "Ekuitas", normalBalance: "KREDIT" },
-    { code: "310001", name: "OPENING BALANCE EQUITY", category: "Ekuitas", normalBalance: "KREDIT", type: "equity", parentCode: "3000" },
-    { code: "3200.02", name: "Dividend", category: "Ekuitas", normalBalance: "KREDIT", type: "equity", parentCode: "3000" },
-    { code: "3102", name: "Laba Ditahan / Laba Bersih Tahun Berjalan", category: "Ekuitas", normalBalance: "KREDIT", parentCode: "3000" },
-    { code: "4000", name: "Pendapatan (Header)", category: "Pendapatan", normalBalance: "KREDIT" },
-    { code: "4000.01", name: "Penjualan", category: "Pendapatan", normalBalance: "KREDIT", type: "revenue", parentCode: "4000" },
-    { code: "4000.02", name: "Pendapatan jasa", category: "Pendapatan", normalBalance: "KREDIT", type: "revenue", parentCode: "4000" },
-    { code: "4000.03", name: "Pendapatan software dan lisensi", category: "Pendapatan", normalBalance: "KREDIT", type: "revenue", parentCode: "4000" },
-    { code: "4000.04", name: "Retur penjualan", category: "Pendapatan", normalBalance: "DEBIT", type: "revenue", parentCode: "4000" },
-    { code: "4000.05", name: "Potongan penjualan", category: "Pendapatan", normalBalance: "DEBIT", type: "revenue", parentCode: "4000" },
-    { code: "5000", name: "Beban Pokok Penjualan (HPP - Header)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT" },
-    { code: "5101", name: "HPP Project (Pengadaan Barang & Material Proyek)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", parentCode: "5000" },
-    { code: "5102", name: "HPP Retail (Harga Pokok Penjualan Barang Stok)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", parentCode: "5000" },
-    { code: "6000", name: "EXPENSE (Header)", category: "Beban Operasional", normalBalance: "DEBIT" },
-    { code: "6100", name: "Biaya pemasaran", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6000" },
-    { code: "6101", name: "Biaya iklan", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6100" },
-    { code: "6102", name: "Biaya komisi", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6100" },
-    { code: "6103", name: "Biaya entertain", category: "Beban Operasional", normalBalance: "DEBIT", type: "expense", parentCode: "6100" },
-    { code: "6200", name: "Biaya Umum & Administrasi", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6000" },
-    { code: "6201", name: "Gaji & Tunjangan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6200" },
-    { code: "6201.01", name: "Biaya gaji", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6201" },
-    { code: "6201.02", name: "Biaya transport karyawan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6201" },
-    { code: "6201.03", name: "Biaya catering & Makan karyawan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6201" },
-    { code: "6201.04", name: "Biaya THR", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6201" },
-    { code: "6202", name: "Beban Utility", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6200" },
-    { code: "6202.01", name: "Biaya Listrik", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-    { code: "6202.02", name: "Biaya PAM", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-    { code: "6202.03", name: "Biaya Telekomunikasi", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-    { code: "6202.04", name: "Biaya Pajak", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-    { code: "6202.05", name: "Biaya Retribusi & sumbangan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-    { code: "6202.06", name: "Biaya ATK", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-    { code: "6202.07", name: "Biaya Umum & Adm lainnya", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-    { code: "6202.08", name: "Beban Reimburse", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6202" },
-    { code: "6203", name: "Repair & maintenance expense", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6200" },
-    { code: "6203.01", name: "pemeliharaan gedung", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6203" },
-    { code: "6203.02", name: "pemeliharaan kendaraan", category: "Beban Operasional", normalBalance: "DEBIT", parentCode: "6203" },
-    { code: "7100", name: "Pendapatan diluar usaha", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT" },
-    { code: "7100.01", name: "Pendapatan bunga deposito", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT", parentCode: "7100" },
-    { code: "7100.02", name: "penjualan inventory / perlengkapan", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT", parentCode: "7100" },
-    { code: "7100.03", name: "pendapatan lain-lain", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT", parentCode: "7100" },
-    { code: "7200", name: "Biaya diluar usaha", category: "Beban Diluar Usaha", normalBalance: "DEBIT" },
-    { code: "7200.01", name: "biaya adm bank", category: "Beban Diluar Usaha", normalBalance: "DEBIT", parentCode: "7200" },
-    { code: "7200.02", name: "beban lain-lain", category: "Beban Diluar Usaha", normalBalance: "DEBIT", parentCode: "7200" },
+    { code: "1000", name: "Kas & Bank (Header)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: false, isCash: false, isSystem: true, parentCode: null },
+    { code: "1000.01", name: "Kas Kecil", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: true, isSystem: true, parentCode: "1000" },
+    { code: "1000.02", name: "Bank Mandiri PT GMP", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: true, isSystem: true, parentCode: "1000" },
+    { code: "1100", name: "Piutang (Header)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: false, isCash: false, isSystem: true, parentCode: null },
+    { code: "1100.02", name: "Uang Muka Pembelian", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1100" },
+    { code: "110302", name: "Account Receivable (Piutang Usaha)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1100" },
+    { code: "110303", name: "Piutang Retensi Proyek", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1100" },
+    { code: "1105", name: "Uang Muka PPh / Pajak Dibayar Dimuka", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1100" },
+    { code: "1105.01", name: "Uang Muka PPh 23 (Dipotong Customer)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1100" },
+    { code: "1105.02", name: "Uang Muka PPh 25 (Angsuran Bulanan)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1100" },
+    { code: "1107", name: "Uang Muka Karyawan (Petty Cash)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1100" },
+    { code: "1106", name: "Piutang Kelebihan Bayar Pajak", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1100" },
+    { code: "1108", name: "Piutang Karyawan (Pinjaman / Kasbon)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1100" },
+    { code: "1200", name: "Persediaan barang dagang", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: null },
+    { code: "1300", name: "Perlengkapan", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: false, parentCode: null },
+    { code: "1400", name: "Biaya Dibayar di Muka (Header)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: false, isCash: false, isSystem: true, parentCode: null },
+    { code: "1401", name: "Biaya Dibayar di Muka (Prepaid Expense)", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1400" },
+    { code: "1500", name: "ASET TETAP (Header)", category: "Aset Tidak Lancar", normalBalance: "DEBIT", isPostable: false, isCash: false, isSystem: true, parentCode: null },
+    { code: "1501", name: "Tanah", category: "Aset Tidak Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1500" },
+    { code: "1502", name: "Bangunan & Gedung", category: "Aset Tidak Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1500" },
+    { code: "1503", name: "Kendaraan Operasional", category: "Aset Tidak Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1500" },
+    { code: "1504", name: "Peralatan Kantor & Elektronik", category: "Aset Tidak Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1500" },
+    { code: "1505", name: "Mesin & Peralatan Proyek", category: "Aset Tidak Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1500" },
+    { code: "1506", name: "Perangkat IT & Komputer", category: "Aset Tidak Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1500" },
+    { code: "1507", name: "Furniture & Fixture", category: "Aset Tidak Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1500" },
+    { code: "1510", name: "Aset Tidak Berwujud", category: "Aset Tidak Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1500" },
+    { code: "1590", name: "AKUMULASI PENYUSUTAN (Header)", category: "Aset Tidak Lancar", normalBalance: "KREDIT", isPostable: false, isCash: false, isSystem: true, parentCode: null },
+    { code: "1591", name: "Akum. Penyusutan Gedung", category: "Aset Tidak Lancar", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1590" },
+    { code: "1592", name: "Akum. Penyusutan Kendaraan", category: "Aset Tidak Lancar", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1590" },
+    { code: "1593", name: "Akum. Penyusutan Peralatan Kantor", category: "Aset Tidak Lancar", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1590" },
+    { code: "1594", name: "Akum. Penyusutan Mesin & Alat", category: "Aset Tidak Lancar", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1590" },
+    { code: "1595", name: "Akum. Penyusutan Perangkat IT", category: "Aset Tidak Lancar", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1590" },
+    { code: "1596", name: "Akum. Penyusutan Furniture", category: "Aset Tidak Lancar", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "1590" },
+    { code: "1600", name: "Ppn masukan", category: "Aset Lancar", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: null },
+    { code: "2000", name: "Hutang (Header)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: false, isCash: false, isSystem: true, parentCode: null },
+    { code: "2100", name: "Ppn Keluaran", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "2000" },
+    { code: "210102", name: "Account Payable (Hutang Usaha)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "2000" },
+    { code: "210202", name: "Advance Sales (Uang Muka Penjualan)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "2000" },
+    { code: "2103", name: "Hutang Biaya & Reimbursement Operasional", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "2000" },
+    { code: "2104", name: "Hutang PPh Potong / Pungut", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "2000" },
+    { code: "2105", name: "Hutang PPh Pasal 21 (Karyawan)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "2000" },
+    { code: "2106", name: "Hutang PPh Pasal 23 (Jasa / Vendor)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "2000" },
+    { code: "2107", name: "Hutang BPJS Karyawan", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "2000" },
+    { code: "2108", name: "Goods Received Not Invoiced (GRNI)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "2000" },
+    { code: "2109", name: "Hutang Pajak Penghasilan (PPh 29)", category: "Kewajiban Jangka Pendek", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "2000" },
+    { code: "3000", name: "Modal (Header)", category: "Ekuitas", normalBalance: "KREDIT", isPostable: false, isCash: false, isSystem: true, parentCode: null },
+    { code: "310001", name: "OPENING BALANCE EQUITY", category: "Ekuitas", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "3000" },
+    { code: "3101", name: "Modal Disetor", category: "Ekuitas", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "3000" },
+    { code: "3102", name: "Laba Ditahan", category: "Ekuitas", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "3000" },
+    { code: "3200.02", name: "Dividend", category: "Ekuitas", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "3000" },
+    { code: "4000", name: "Pendapatan (Header)", category: "Pendapatan", normalBalance: "KREDIT", isPostable: false, isCash: false, isSystem: true, parentCode: null },
+    { code: "4000.01", name: "Penjualan Barang Dagang", category: "Pendapatan", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "4000" },
+    { code: "4000.02", name: "Pendapatan Jasa & Instalasi", category: "Pendapatan", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "4000" },
+    { code: "4000.03", name: "Pendapatan Software & Lisensi", category: "Pendapatan", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "4000" },
+    { code: "4000.04", name: "Retur Penjualan", category: "Pendapatan", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "4000" },
+    { code: "4000.05", name: "Potongan Penjualan", category: "Pendapatan", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "4000" },
+    { code: "5000", name: "Beban Pokok Penjualan (HPP - Header)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", isPostable: false, isCash: false, isSystem: true, parentCode: null },
+    { code: "5101", name: "HPP Project", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "5000" },
+    { code: "5102", name: "HPP Retail", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "5000" },
+    { code: "5103", name: "HPP Biaya Langsung Project", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "5000" },
+    { code: "5104", name: "Selisih Inventaris (Stock Opname Loss)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "5000" },
+    { code: "5105", name: "Kerusakan Barang (Inventory Damage)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "5000" },
+    { code: "5106", name: "Selisih Harga Pembelian (PPV)", category: "Beban Pokok (HPP)", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "5000" },
+    { code: "6000", name: "EXPENSE (Header)", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: false, isCash: false, isSystem: true, parentCode: null },
+    { code: "6100", name: "Biaya pemasaran", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: false, parentCode: "6000" },
+    { code: "6101", name: "Beban Penyusutan Aset Tetap", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6000" },
+    { code: "6102", name: "Amortization Expense", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6000" },
+    { code: "6103", name: "Kerugian Pelepasan Aset Tetap", category: "Beban Diluar Usaha", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: null },
+    { code: "6111", name: "Biaya Iklan & Promosi", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6100" },
+    { code: "6112", name: "Biaya Komisi Pemasaran", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6100" },
+    { code: "6113", name: "Biaya Entertain Pemasaran", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6100" },
+    { code: "6120", name: "Beban Cloud Hosting & VPS", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6000" },
+    { code: "6121", name: "Beban Domain & DNS", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6000" },
+    { code: "6122", name: "Beban Lisensi & Software SaaS", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6000" },
+    { code: "6123", name: "Beban Email & Kolaborasi Bisnis", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6000" },
+    { code: "6124", name: "Beban Internet & Konektivitas", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6000" },
+    { code: "6125", name: "Beban Sertifikat SSL & Keamanan", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6000" },
+    { code: "6126", name: "Beban Cloud Storage & Backup", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6000" },
+    { code: "6127", name: "Beban API & Platform Usage", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6000" },
+    { code: "6200", name: "Biaya Umum & Administrasi", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: false, isCash: false, isSystem: true, parentCode: "6000" },
+    { code: "6201", name: "Gaji & Tunjangan", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: false, isCash: false, isSystem: true, parentCode: "6200" },
+    { code: "6201.01", name: "Biaya Gaji Karyawan", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6201" },
+    { code: "6201.02", name: "Biaya Transport Karyawan", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6201" },
+    { code: "6201.03", name: "Biaya Catering & Makan Karyawan", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6201" },
+    { code: "6201.04", name: "Biaya THR", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6201" },
+    { code: "6201.05", name: "Beban BPJS Ketenagakerjaan & Kesehatan (Perusahaan)", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6201" },
+    { code: "6202", name: "Beban Operasional Lainnya", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: false, parentCode: "6200" },
+    { code: "6202.01", name: "Biaya Listrik", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6202" },
+    { code: "6202.02", name: "Biaya PAM", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6202" },
+    { code: "6202.03", name: "Biaya Telekomunikasi", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6202" },
+    { code: "6202.04", name: "Biaya Pajak", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6202" },
+    { code: "6202.05", name: "Biaya Retribusi & Sumbangan", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6202" },
+    { code: "6202.06", name: "Biaya ATK", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6202" },
+    { code: "6202.07", name: "Biaya Umum & Adm Lainnya", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6202" },
+    { code: "6202.08", name: "Beban Reimburse", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6202" },
+    { code: "6203", name: "Repair & Maintenance Expense", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6200" },
+    { code: "6203.01", name: "Pemeliharaan Gedung", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6203" },
+    { code: "6203.02", name: "Pemeliharaan Kendaraan", category: "Beban Operasional", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "6203" },
+    { code: "7100", name: "Pendapatan Lain-lain", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: false, parentCode: null },
+    { code: "7100.01", name: "Pendapatan Bunga Deposito", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "7100" },
+    { code: "7100.02", name: "Penjualan Inventory / Perlengkapan", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "7100" },
+    { code: "7100.03", name: "Pendapatan Lain-lain", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: "7100" },
+    { code: "7102", name: "Keuntungan Pelepasan Aset Tetap", category: "Pendapatan Diluar Usaha", normalBalance: "KREDIT", isPostable: true, isCash: false, isSystem: true, parentCode: null },
+    { code: "7200", name: "Beban Lain-lain", category: "Beban Diluar Usaha", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: false, parentCode: null },
+    { code: "7200.01", name: "Biaya Adm Bank", category: "Beban Diluar Usaha", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "7200" },
+    { code: "7200.02", name: "Beban Lain-lain", category: "Beban Diluar Usaha", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: "7200" },
+    { code: "7201", name: "Beban Pajak Penghasilan Badan", category: "Beban Diluar Usaha", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: null },
+    { code: "7202", name: "Selisih Pembulatan", category: "Beban Diluar Usaha", normalBalance: "DEBIT", isPostable: true, isCash: false, isSystem: true, parentCode: null },
   ];
 
   for (const c of defaultCoaList) {
@@ -562,21 +612,142 @@ async function main() {
         name: c.name,
         category: c.category,
         normalBalance: c.normalBalance,
-        type: c.type ?? null,
         parentCode: c.parentCode ?? null,
+        isPostable: c.isPostable,
+        isCash: c.isCash,
+        isSystem: c.isSystem,
       },
       create: {
-        code: c.code,
-        name: c.name,
-        category: c.category,
-        normalBalance: c.normalBalance,
-        type: c.type ?? null,
-        parentCode: c.parentCode ?? null,
+        ...c,
         status: "AKTIF",
       },
     });
   }
-  console.log(`Seed OK: ${defaultCoaList.length} Bagan Akun (COA) dengan relasi parentCode`);
+  console.log(`Seed OK: ${defaultCoaList.length} Bagan Akun (COA) standar`);
+
+  // ─── Default Account Mapping ───
+  const defaultMappings: Record<string, string> = {
+    CASH_DEFAULT: "1000.02",
+    AR: "110302",
+    AR_RETENTION: "110303",
+    AP: "210102",
+    GRNI: "2108",
+    INVENTORY: "1200",
+    VAT_OUT: "2100",
+    VAT_IN: "1600",
+    REVENUE_PRODUCT: "4000.01",
+    REVENUE_SERVICE: "4000.02",
+    SALES_RETURN: "4000.04",
+    SALES_DISCOUNT: "4000.05",
+    COGS_PROJECT: "5101",
+    COGS_RETAIL: "5102",
+    PROJECT_DIRECT_COST: "5103",
+    CUSTOMER_DP: "210202",
+    SUPPLIER_DP: "1100.02",
+    STOCK_OPNAME_DIFF: "5104",
+    STOCK_DAMAGE: "5105",
+    PURCHASE_PRICE_VARIANCE: "5106",
+    EXPENSE_PAYABLE: "2103",
+    EMPLOYEE_ADVANCE: "1107",
+    EXPENSE_DEFAULT: "6202",
+    WAGES_EXPENSE: "6201.01",
+    BPJS_EXPENSE: "6201.05",
+    PPH21_PAYABLE: "2105",
+    BPJS_PAYABLE: "2107",
+    EMPLOYEE_RECEIVABLE: "1108",
+    PREPAID_PPH23: "1105.01",
+    PREPAID_PPH25: "1105.02",
+    TAX_REFUND_RECEIVABLE: "1106",
+    PPH23_PAYABLE: "2106",
+    PPH29_PAYABLE: "2109",
+    CIT_EXPENSE: "7201",
+    RETAINED_EARNINGS: "3102",
+    ROUNDING: "7202",
+    BANK_ADMIN_FEE: "7200.01",
+    SUB_PREPAID: "1401",
+    SUB_EXPENSE_DEFAULT: "6122",
+  };
+  for (const [key, accountCode] of Object.entries(defaultMappings)) {
+    await (prisma as any).accountMapping.upsert({
+      where: { key },
+      update: { accountCode },
+      create: { key, accountCode },
+    });
+  }
+  console.log(`Seed OK: ${Object.keys(defaultMappings).length} Account Mappings`);
+
+  // ─── Subscription Management: kategori & master provider awal ───
+  const defaultSubCategories = [
+    { code: "DOM", name: "Domain & DNS", subcategory: "Domain, DNS Hosting", defaultBillingCycle: "ANNUAL", expenseAccountCode: "6121" },
+    { code: "SEC", name: "Security", subcategory: "SSL, Security Service", defaultBillingCycle: "ANNUAL", expenseAccountCode: "6125" },
+    { code: "VPS", name: "Cloud Infrastructure", subcategory: "VPS, Cloud Server", defaultBillingCycle: "MONTHLY", expenseAccountCode: "6120" },
+    { code: "STO", name: "Cloud Storage", subcategory: "Object Storage, Backup", defaultBillingCycle: "MONTHLY", expenseAccountCode: "6126" },
+    { code: "EML", name: "Email & Collaboration", subcategory: "Email Hosting, Workspace", defaultBillingCycle: "MONTHLY", expenseAccountCode: "6123" },
+    { code: "SFT", name: "Software License", subcategory: "IDE, Design Software", defaultBillingCycle: "ANNUAL", expenseAccountCode: "6122" },
+    { code: "SAS", name: "SaaS", subcategory: "CRM, ERP, Productivity", defaultBillingCycle: "MONTHLY", expenseAccountCode: "6122" },
+    { code: "API", name: "API Services", subcategory: "Maps API, AI API", defaultBillingCycle: "MONTHLY", expenseAccountCode: "6127" },
+    { code: "NET", name: "Connectivity", subcategory: "Internet, VPN", defaultBillingCycle: "MONTHLY", expenseAccountCode: "6124" },
+    { code: "MON", name: "Monitoring", subcategory: "Uptime Monitoring, Log Monitoring", defaultBillingCycle: "MONTHLY", expenseAccountCode: "6120" },
+  ];
+  for (const cat of defaultSubCategories) {
+    await (prisma as any).subCategory.upsert({
+      where: { code: cat.code },
+      update: { subcategory: cat.subcategory, expenseAccountCode: cat.expenseAccountCode, prepaidAccountCode: "1401" },
+      create: { ...cat, prepaidAccountCode: "1401", isActive: true },
+    });
+  }
+
+  const defaultSubProviders = [
+    { code: "PRV-001", name: "Amazon Web Services (AWS)", website: "https://aws.amazon.com" },
+    { code: "PRV-002", name: "Google Cloud Platform", website: "https://cloud.google.com" },
+    { code: "PRV-003", name: "Microsoft Azure", website: "https://azure.microsoft.com" },
+    { code: "PRV-004", name: "Google Workspace", website: "https://workspace.google.com" },
+    { code: "PRV-005", name: "Niagahoster", website: "https://www.niagahoster.co.id" },
+    { code: "PRV-006", name: "DomaiNesia", website: "https://www.domainesia.com" },
+    { code: "PRV-007", name: "Midtrans", website: "https://midtrans.com" },
+    { code: "PRV-008", name: "Adobe Creative Cloud", website: "https://www.adobe.com" },
+    { code: "PRV-009", name: "JetBrains", website: "https://www.jetbrains.com" },
+    { code: "PRV-010", name: "Cloudflare", website: "https://www.cloudflare.com" },
+    { code: "PRV-011", name: "OpenAI / Anthropic API", website: "https://openai.com" },
+    { code: "PRV-012", name: "GitHub / GitLab", website: "https://github.com" },
+  ];
+  for (const prov of defaultSubProviders) {
+    await (prisma as any).subProvider.upsert({
+      where: { code: prov.code },
+      update: {},
+      create: { ...prov, isSeeded: true },
+    });
+  }
+  console.log(`Seed OK: ${defaultSubCategories.length} kategori & ${defaultSubProviders.length} provider subscription`);
+
+  // ── Hak akses peran bawaan (matriks standar). Peran kustom yang sudah ada di DB dipertahankan. ──
+  const rolesRow = await prisma.systemSetting.findUnique({ where: { key: "rbac.roles" } });
+  let existingRoles: Array<{ code: string }> = [];
+  try {
+    existingRoles = rolesRow?.value ? JSON.parse(rolesRow.value) : [];
+  } catch {
+    existingRoles = [];
+  }
+  const customRoles = (Array.isArray(existingRoles) ? existingRoles : []).filter((r) => r?.code && !STANDARD_ROLES[r.code]);
+  const systemRoles = Object.entries(STANDARD_ROLES).map(([code, r]) => ({
+    code,
+    name: r.name,
+    description: r.description,
+    isSystem: true,
+    permissions: { ...r.permissions },
+  }));
+  const rolesValue = JSON.stringify([...systemRoles, ...customRoles]);
+  await prisma.systemSetting.upsert({
+    where: { key: "rbac.roles" },
+    update: { value: rolesValue },
+    create: { key: "rbac.roles", value: rolesValue, description: "Matriks Peran & Hak Akses (RBAC)" },
+  });
+  await prisma.systemSetting.upsert({
+    where: { key: "rbac.matrixVersion" },
+    update: { value: String(ROLE_MATRIX_VERSION) },
+    create: { key: "rbac.matrixVersion", value: String(ROLE_MATRIX_VERSION), description: "Versi matriks hak akses standar yang sudah diterapkan" },
+  });
+  console.log(`Seed OK: hak akses ${systemRoles.length} peran bawaan (matriks v${ROLE_MATRIX_VERSION}), ${customRoles.length} peran kustom dipertahankan`);
 
   await prisma.$disconnect();
 }

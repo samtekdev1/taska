@@ -5,8 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Text } from "@/components/ui/text";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { PageHeader, FormField } from "@/components/taska/basics";
-import { DataTable } from "@/components/taska/data-table";
+import { PageHeader, FormField } from "@/components/akuntra/basics";
+import { DataTable } from "@/components/akuntra/data-table";
 import { colors } from "@/tokens";
 
 interface MasterKategoriPengeluaranViewProps {
@@ -50,7 +50,7 @@ export function MasterKategoriPengeluaranView({
         title="Master Kategori Pengeluaran & Biaya"
         subtitle={`${data.expenseCategories?.length || 0} pos biaya operasional (Dikelola Finance)`}
         action={
-          <View className="flex-row gap-2">
+          <View className="flex-row flex-wrap items-center gap-2 max-w-full">
             <Button variant="outline" size="sm" onPress={onBack}>
               <ArrowLeft size={15} color={colors.text} />
               <Text className="text-xs">Kembali</Text>
@@ -65,6 +65,8 @@ export function MasterKategoriPengeluaranView({
         }
       />
       <DataTable
+        searchable
+        searchPlaceholder="Cari kategori pengeluaran..."
         columns={[
           { key: "nama", label: "Pos Kategori Biaya", primary: true, flex: 2 },
           { key: "status", label: "Status", fmt: "status", flex: 1 },

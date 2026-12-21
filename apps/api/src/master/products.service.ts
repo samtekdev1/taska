@@ -1,11 +1,19 @@
-import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service.js";
+import { EntitlementsService } from "../entitlements/entitlements.service.js";
 import { paginate, type PageQuery } from "../common/dto/page-query.js";
 import { orderBy, pageSkip, searchWhere } from "../common/utils/query.js";
 import type { RequestUser } from "../common/decorators/current-user.decorator.js";
+import { MappingService } from "../accounting/mapping.service.js";
+import { PostingService } from "../accounting/posting.service.js";
+import { PostingRules } from "../accounting/posting.rules.js";
+import { NotificationsService } from "../notifications/notifications.service.js";
 import { ProductDto } from "./dto.js";
+import { can } from "../rbac/permissions.js";
+import { canSeeProductSellPrice, stripAllPrices } from "../common/utils/price-privacy.js";
 
-const PRICE_ROLES = new Set(["PROCUREMENT", "FINANCE", "PM", "BOS", "ADMIN", "SUPER_ADMIN"]);
+/** Harga beli & harga pokok rata-rata hanya untuk peran dengan hak "harga & laba" (P) di Master Barang. */
+const canSeeCost = (user: RequestUser) => can(user.role, "products", "P");
 const INCLUDE = { category: { select: { id: true, name: true } } } as const;
 
 type Row = Awaited<ReturnType<PrismaService["main"]["product"]["findFirst"]>> & {
@@ -14,11 +22,22 @@ type Row = Awaited<ReturnType<PrismaService["main"]["product"]["findFirst"]>> & 
 
 @Injectable()
 export class ProductsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly postingService: PostingService,
+    private readonly mappingService: MappingService,
+    @Optional() private readonly entitlements?: EntitlementsService,
+    @Optional() private readonly notifications?: NotificationsService,
+  ) {}
+
+  private hasSupplyChain(): boolean {
+    return !this.entitlements || this.entitlements.isEnabled("supply_chain");
+  }
 
   private shape(row: Row, user: RequestUser) {
-    const { purchasePrice, ...rest } = row ?? ({} as Row);
-    return PRICE_ROLES.has(user.role) ? { ...rest, purchasePrice } : rest;
+    if (!canSeeProductSellPrice(user.role)) return stripAllPrices(row);
+    const { purchasePrice, avgCost, ...rest } = row ?? ({} as Row);
+    return canSeeCost(user) ? { ...rest, purchasePrice, avgCost } : rest;
   }
 
   private async stockMap(ids: number[]) {
@@ -31,14 +50,49 @@ export class ProductsService {
     return new Map<number, number>(balances.map((b) => [b.productId, b._sum?.qty ?? 0]));
   }
 
+  async cleanupNonMasterProducts() {
+    try {
+      const nonMasterProds = await this.prisma.main.product.findMany({
+        where: {
+          OR: [
+            { sku: { startsWith: "SKU-PR-" } },
+            { description: { contains: "Non-Master" } },
+            { type: "NON_MASTER" },
+          ],
+        },
+        select: { id: true },
+      });
+      if (nonMasterProds.length > 0) {
+        const ids = nonMasterProds.map((p) => p.id);
+        await this.prisma.main.projectRequirement.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
+        await this.prisma.main.stockReservation.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
+        await this.prisma.main.purchaseRequestItem.updateMany({ where: { productId: { in: ids } }, data: { productId: null } }).catch(() => {});
+        await this.prisma.main.stockBalance.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
+        await this.prisma.main.stockMovement.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
+        await this.prisma.main.serialUnit.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
+        await this.prisma.main.product.deleteMany({ where: { id: { in: ids } } }).catch(() => {});
+      }
+    } catch (e) {
+      console.warn("cleanupNonMasterProducts error:", (e as Error).message);
+    }
+  }
+
   async list(q: PageQuery & { status?: string; categoryId?: number; brand?: string }, user: RequestUser) {
+    // Bersihkan item non-master dari tabel master product agar tidak pernah tersimpan di master inventory
+    await this.cleanupNonMasterProducts();
+
     const where = searchWhere(
       q,
       [["sku", "contains"], ["name", "contains"], ["type", "contains"], ["brand", "contains"]],
       {
-        ...(q.status ? { status: q.status as "AKTIF" | "NONAKTIF" } : {}),
+        ...(q.status && q.status !== "ALL"
+          ? { status: q.status as "AKTIF" | "NONAKTIF" }
+          : q.status === "ALL"
+          ? {}
+          : { status: "AKTIF" }),
         ...(q.categoryId ? { categoryId: q.categoryId } : {}),
         ...(q.brand ? { brand: { contains: q.brand } } : {}),
+        NOT: { sku: { startsWith: "SKU-PR-" } },
       },
     );
     const [rows, total] = await Promise.all([
@@ -51,6 +105,10 @@ export class ProductsService {
       this.prisma.main.product.count({ where }),
     ]);
 
+    if (!this.hasSupplyChain()) {
+      return paginate(rows.map((r) => this.shape(r, user)), total, q);
+    }
+
     const stock = await this.stockMap(rows.map((r) => r.id));
     const items = rows.map((r) => {
       const qty = stock.get(r.id) ?? 0;
@@ -61,8 +119,12 @@ export class ProductsService {
   }
 
   async options(user: RequestUser) {
+    await this.cleanupNonMasterProducts();
     const rows = await this.prisma.main.product.findMany({
-      where: { status: "AKTIF" },
+      where: {
+        status: "AKTIF",
+        NOT: { sku: { startsWith: "SKU-PR-" } },
+      },
       include: INCLUDE,
       orderBy: { name: "asc" },
     });
@@ -72,6 +134,10 @@ export class ProductsService {
   async get(id: number, user: RequestUser) {
     const row = await this.prisma.main.product.findUnique({ where: { id }, include: INCLUDE });
     if (!row) throw new NotFoundException("Barang tidak ditemukan");
+
+    if (!this.hasSupplyChain()) {
+      return this.shape(row, user);
+    }
 
     const balances = await this.prisma.main.stockBalance.findMany({
       where: { productId: id },
@@ -84,55 +150,284 @@ export class ProductsService {
     };
   }
 
-  async create(dto: ProductDto) {
+  async create(dto: ProductDto, user?: RequestUser) {
+    if (dto.hargaBeli !== undefined && dto.purchasePrice === undefined) {
+      dto.purchasePrice = dto.hargaBeli;
+    }
+    const hideAllPrice = Boolean(user && !canSeeProductSellPrice(user.role));
+    if (dto.purchasePrice !== undefined && user && (!canSeeCost(user) || hideAllPrice)) {
+      delete (dto as any).purchasePrice;
+    }
+    if (hideAllPrice) {
+      delete (dto as any).price;
+      delete (dto as any).sellPrice;
+      delete (dto as any).hargaJual;
+    }
+    delete (dto as any).hargaBeli;
+
     const sku = dto.sku || `SKU-${Date.now()}`;
-    const exists = await this.prisma.main.product.findUnique({ where: { sku } });
-    if (exists) throw new ConflictException(`SKU ${sku} sudah dipakai`);
-    return this.prisma.main.product.create({
-      data: {
-        ...dto,
-        sku,
-        name: dto.name || "Barang Baru",
-        unit: dto.unit || "unit",
-      },
-      include: INCLUDE,
+    const supplyChainActive = this.hasSupplyChain();
+    const initialStockRaw = supplyChainActive ? Number(dto.initialStock ?? 0) : 0;
+    const initialStock = Math.trunc(initialStockRaw);
+    const purchasePrice = Number(dto.purchasePrice ?? 0);
+    const isJasa = String(dto.type ?? "BARANG").toUpperCase() === "JASA";
+    const hasSerial = !!dto.hasSerial;
+    const warehouseId = dto.warehouseId != null ? Number(dto.warehouseId) : undefined;
+    const serialNumbers = Array.isArray(dto.serialNumbers)
+      ? dto.serialNumbers.map((sn) => String(sn).trim()).filter(Boolean)
+      : [];
+
+    if (!Number.isInteger(initialStockRaw) || initialStock < 0) {
+      throw new BadRequestException("Stok awal harus berupa bilangan bulat >= 0");
+    }
+    if (initialStock > 0) {
+      if (isJasa) throw new BadRequestException("Jasa tidak dapat memiliki stok awal fisik");
+      if (!warehouseId) throw new BadRequestException("Gudang wajib dipilih untuk stok awal");
+      if (purchasePrice <= 0 && !hideAllPrice) {
+        throw new BadRequestException("Harga beli/modal wajib lebih dari 0 untuk stok awal");
+      }
+      if (hasSerial) {
+        if (serialNumbers.length !== initialStock) {
+          throw new BadRequestException(
+            `Jumlah serial number (${serialNumbers.length}) harus sama dengan qty stok awal (${initialStock})`,
+          );
+        }
+        if (new Set(serialNumbers).size !== serialNumbers.length) {
+          throw new BadRequestException("Serial number tidak boleh duplikat");
+        }
+      }
+    }
+
+    const productData: Record<string, any> = { ...(dto as any) };
+    delete productData.initialStock;
+    delete productData.warehouseId;
+    delete productData.serialNumbers;
+    if (initialStock > 0 && purchasePrice > 0) productData.avgCost = purchasePrice;
+
+    const mappings: Record<string, string> = initialStock > 0 ? await this.mappingService.getAll() : {};
+
+    const created = await this.prisma.main.$transaction(async (tx) => {
+      const exists = await tx.product.findUnique({ where: { sku } });
+      if (exists) throw new ConflictException(`SKU ${sku} sudah dipakai`);
+
+      let targetWarehouseId: number | null = null;
+      if (initialStock > 0) {
+        const warehouse = await tx.warehouse.findUnique({ where: { id: warehouseId as number } });
+        if (!warehouse) throw new BadRequestException("Gudang stok awal tidak ditemukan");
+        targetWarehouseId = warehouse.id;
+
+        if (hasSerial && serialNumbers.length > 0) {
+          const existingSerial = await tx.serialUnit.findFirst({
+            where: { sn: { in: serialNumbers } },
+            select: { sn: true },
+          });
+          if (existingSerial) {
+            throw new BadRequestException(`Serial number ${existingSerial.sn} sudah tercatat`);
+          }
+        }
+      }
+
+      const product = await tx.product.create({
+        data: {
+          ...productData,
+          sku,
+          name: dto.name || "Barang Baru",
+          unit: dto.unit || "unit",
+        } as any,
+        include: INCLUDE,
+      });
+
+      if (initialStock <= 0 || targetWarehouseId == null) return product;
+
+      const totalValue = purchasePrice * initialStock;
+      const entryDate = new Date();
+
+      await tx.stockBalance.upsert({
+        where: {
+          productId_warehouseId: {
+            productId: product.id,
+            warehouseId: targetWarehouseId,
+          },
+        },
+        create: {
+          productId: product.id,
+          warehouseId: targetWarehouseId,
+          qty: initialStock,
+        },
+        update: {
+          qty: { increment: initialStock },
+        },
+      });
+
+      await tx.stockMovement.create({
+        data: {
+          date: entryDate,
+          type: "IN",
+          category: "SALDO_AWAL",
+          productId: product.id,
+          toWarehouseId: targetWarehouseId,
+          qty: initialStock,
+          unitCost: purchasePrice,
+          totalCost: totalValue,
+          reason: "Saldo Awal Barang Baru",
+          createdById: user?.id ?? null,
+        },
+      });
+
+      if (hasSerial) {
+        const warrantyEndsAt = product.warrantyMonths
+          ? new Date(Date.now() + product.warrantyMonths * 30 * 24 * 3600 * 1000)
+          : null;
+
+        for (const sn of serialNumbers) {
+          const unit = await tx.serialUnit.create({
+            data: {
+              sn,
+              productId: product.id,
+              status: "DI_GUDANG",
+              warehouseId: targetWarehouseId,
+              warrantyEndsAt,
+            },
+          });
+          await tx.serialUnitHistory.create({
+            data: {
+              serialUnitId: unit.id,
+              status: "DI_GUDANG",
+              warehouseId: targetWarehouseId,
+              note: "Saldo awal barang baru",
+              changedById: user?.id ?? null,
+            },
+          });
+        }
+      }
+
+      if (purchasePrice > 0) {
+        const lines = PostingRules.buildInitialStockLines(
+          {
+            productId: product.id,
+            productName: product.name,
+            qty: initialStock,
+            cost: purchasePrice,
+            unit: product.unit,
+          },
+          mappings,
+        );
+
+        await this.postingService.post(
+          {
+            date: entryDate,
+            source: "INITIAL_STOCK",
+            sourceType: "Product",
+            sourceId: product.id,
+            event: "initial-stock",
+            memo: `Saldo Awal Persediaan Gudang: ${product.name} (${initialStock} ${product.unit})`,
+            refNo: product.sku,
+            createdById: user?.id ?? null,
+            lines,
+          },
+          tx,
+        );
+      }
+
+      return user ? this.shape(product as Row, user) : product;
     });
+
+    // Setelah commit: bila stok awal masuk tanpa harga (diinput Gudang / peran tanpa izin harga), beri notifikasi ke tim Finance/Akuntansi
+    if (initialStock > 0 && purchasePrice <= 0 && this.notifications) {
+      const actorName = user?.name || "Gudang";
+      const unitLabel = dto.unit || "unit";
+      void this.notifications
+        .notifyByPermission({
+          module: "accounting",
+          action: "C",
+          kind: "STOK",
+          title: "Stok Masuk Menunggu Valuasi",
+          text: `${actorName} mencatat saldo awal ${dto.name} (${initialStock} ${unitLabel}) tanpa harga. Lengkapi HPP di menu Akuntansi → Valuasi Stok.`,
+          href: "/accounting?tab=valuation",
+        })
+        .catch(() => {});
+    }
+
+    this.notifications?.dataChange("products", "create", (created as { id?: number }).id);
+    if (initialStock > 0) {
+      this.notifications?.dataChange("stock", "create", (created as { id?: number }).id);
+    }
+    return created;
   }
 
   async update(id: number, dto: ProductDto, user: RequestUser) {
     const row = await this.prisma.main.product.findUnique({ where: { id } });
     if (!row) throw new NotFoundException("Barang tidak ditemukan");
-    if (dto.purchasePrice !== undefined && !PRICE_ROLES.has(user.role)) {
-      throw new ConflictException("Harga beli hanya untuk Procurement, Finance, PM, dan Bos");
+    if (dto.hargaBeli !== undefined && dto.purchasePrice === undefined) {
+      dto.purchasePrice = dto.hargaBeli;
+    }
+    delete (dto as any).hargaBeli;
+    // Field stok awal hanya untuk create; jangan pernah ikut di-update sebagai kolom Product.
+    delete (dto as any).initialStock;
+    delete (dto as any).warehouseId;
+    delete (dto as any).serialNumbers;
+    if (dto.min !== undefined && dto.minStock === undefined) {
+      dto.minStock = dto.min;
+    }
+    delete (dto as any).min;
+    // Peran tanpa hak harga (mis. Gudang / custom role tanpa products:P) tetap boleh mengubah data barang; harga diabaikan.
+    const hideAllPrice = !canSeeProductSellPrice(user?.role);
+    if (dto.purchasePrice !== undefined && (!canSeeCost(user) || hideAllPrice)) {
+      delete (dto as any).purchasePrice;
+    }
+    if (hideAllPrice) {
+      delete (dto as any).price;
+      delete (dto as any).sellPrice;
+      delete (dto as any).hargaJual;
     }
     if (dto.sku && dto.sku !== row.sku) {
       const dup = await this.prisma.main.product.findUnique({ where: { sku: dto.sku } });
       if (dup) throw new ConflictException(`SKU ${dto.sku} sudah dipakai`);
     }
-    return this.prisma.main.product.update({ where: { id }, data: dto, include: INCLUDE });
+    const updated = await this.prisma.main.product.update({ where: { id }, data: dto, include: INCLUDE });
+    return this.shape(updated as Row, user);
   }
 
   async remove(id: number) {
     const row = await this.prisma.main.product.findUnique({ where: { id } });
     if (!row) throw new NotFoundException("Barang tidak ditemukan");
-    const [balances, serials, requirements, movements] = await Promise.all([
-      this.prisma.main.stockBalance.count({ where: { productId: id, qty: { gt: 0 } } }),
-      this.prisma.main.serialUnit.count({ where: { productId: id } }),
-      this.prisma.main.projectRequirement.count({ where: { productId: id } }),
-      this.prisma.main.stockMovement.count({ where: { productId: id } }),
-    ]);
-    const used = [
-      { label: "saldo stok", count: balances },
-      { label: "unit serial", count: serials },
-      { label: "kebutuhan project", count: requirements },
-      { label: "riwayat mutasi stok", count: movements },
-    ].filter((b) => b.count > 0);
-    if (used.length) {
+
+    // Cek saldo fisik di gudang
+    const balanceSum = await this.prisma.main.stockBalance.aggregate({
+      where: { productId: id },
+      _sum: { qty: true },
+    });
+    const physicalBalance = balanceSum._sum.qty ?? 0;
+
+    // Cek unit serial yang berstatus aktif di gudang atau di-reserve
+    const activeSerials = await this.prisma.main.serialUnit.count({
+      where: {
+        productId: id,
+        status: { in: ["DI_GUDANG", "RESERVED"] },
+      },
+    });
+
+    const currentStock = physicalBalance + (row.hasSerial ? activeSerials : 0);
+    if (currentStock > 0) {
       throw new ConflictException(
-        `Barang masih dipakai oleh ${used.map((b) => `${b.count} ${b.label}`).join(", ")}`,
+        `Barang tidak dapat dihapus karena masih memiliki stok aktif di gudang (${currentStock} ${row.unit}). Kosongkan stok terlebih dahulu.`,
       );
     }
-    await this.prisma.main.product.delete({ where: { id } });
-    return { id, deleted: true };
+
+    // Jika stok sudah 0, bersihkan reservasi / saldo 0
+    await this.prisma.main.stockReservation.deleteMany({ where: { productId: id } }).catch(() => {});
+    await this.prisma.main.stockBalance.deleteMany({ where: { productId: id, qty: { lte: 0 } } }).catch(() => {});
+
+    try {
+      await this.prisma.main.product.delete({ where: { id } });
+      return { id, deleted: true };
+    } catch {
+      // Jika foreign key database memblokir hard delete karena riwayat transaksi, nonaktifkan barang
+      await this.prisma.main.product.update({
+        where: { id },
+        data: { status: "NONAKTIF" },
+      });
+      return { id, deleted: true, status: "NONAKTIF" };
+    }
   }
 }

@@ -1,15 +1,32 @@
 import * as React from "react";
 import { View, Pressable } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
-import { Check, PackageCheck, Plus, Trash2, Box, Barcode, Store, FileText, Clock } from "lucide-react-native";
+import { Building2, Check, PackageCheck, Plus, Trash2, Box, Barcode, Store, FileText, Clock } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Text } from "@/components/ui/text";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { PageHeader, Panel, FormField } from "@/components/taska/basics";
-import { DatePicker, SearchableSelect } from "@/components/taska/dialogs";
-import { FileUploader, type FileUploaderHandle } from "@/components/taska/file-uploader";
+import { PageHeader, Panel, FormField } from "@/components/akuntra/basics";
+import {
+  DatePicker,
+  SearchableSelect,
+  PRODUCT_UNITS,
+  SupplierPoSelect,
+  PurchaseRequestSelect,
+  DraftReceivingSelect,
+  SupplierSelect,
+  ProductSelect,
+} from "@/components/akuntra/dialogs";
+import { cn } from "@/lib/utils";
+import { FileUploader, type FileUploaderHandle } from "@/components/akuntra/file-uploader";
+import {
+  analyzeSerialInput,
+  dedupeSerialText,
+  parseSerialTokens,
+  useSerialDbCheck,
+  SerialCheckSummary,
+} from "@/components/akuntra/serial-checker";
 import { useApp } from "@/store/app-store";
 import { colors } from "@/tokens";
 import type { Row } from "@/constants/modules";
@@ -29,7 +46,8 @@ type SourceType = "DRAFT" | "REQUEST" | "PO" | "DIRECT";
 export default function NewReceivingScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ receivingId?: string; requestId?: string; poId?: string }>();
-  const { data, user, addRow, patchRow, setStatus, toast } = useApp();
+  const { data, user, can, addRow, patchRow, toast } = useApp();
+  const hidePrice = !can("receiving", "P");
 
   const pos = data["supplier-pos"] || [];
   const warehouses = data.warehouses || [];
@@ -184,17 +202,44 @@ export default function NewReceivingScreen() {
       return String(initialDraft.supplier || initialDraft.supplierName || "-");
     }
     if (initialSourceType === "REQUEST" && initialReq) {
-      return String(initialReq.supplier || "Supplier Ritel");
+      return String(initialReq.supplier || "Pemasok Ritel");
     }
     return "";
   });
+  const [supplierInputMode, setSupplierInputMode] = React.useState<"master" | "manual">("master");
 
   const [selectedGudang, setSelectedGudang] = React.useState<string>(() => {
     if (initialSourceType === "DRAFT" && initialDraft && (initialDraft.warehouse || initialDraft.gudang)) {
       return String(initialDraft.warehouse || initialDraft.gudang);
     }
-    return warehouses[0]?.nama || "Gudang Utama Jakarta";
+    // Tidak ada gudang bawaan palsu: pilih otomatis hanya bila gudangnya tepat satu.
+    return warehouses.length === 1 ? String(warehouses[0]?.nama ?? "") : "";
   });
+  const [newWhName, setNewWhName] = React.useState("");
+  const [newWhCity, setNewWhCity] = React.useState("");
+  const [addingWh, setAddingWh] = React.useState(false);
+
+  async function handleAddWarehouse() {
+    const name = newWhName.trim();
+    if (!name) return toast("Nama gudang wajib diisi", "danger");
+    if (warehouses.some((w) => String(w.nama).trim().toLowerCase() === name.toLowerCase())) {
+      return toast("Nama gudang sudah ada", "danger");
+    }
+    setAddingWh(true);
+    try {
+      const created = await addRow("warehouses", { nama: name, kota: newWhCity.trim() || undefined });
+      if (created) {
+        setSelectedGudang(name);
+        setNewWhName("");
+        setNewWhCity("");
+        toast(`Gudang ${name} ditambahkan`);
+      }
+    } catch (e: any) {
+      toast(e?.message ?? "Gagal menambah gudang", "danger");
+    } finally {
+      setAddingWh(false);
+    }
+  }
 
   const [tanggalTerima, setTanggalTerima] = React.useState(new Date().toISOString().slice(0, 10));
 
@@ -208,7 +253,8 @@ export default function NewReceivingScreen() {
     return "";
   });
 
-  const fileHandle = React.useRef<FileUploaderHandle | null>(null);
+  const doFileHandle = React.useRef<FileUploaderHandle | null>(null);
+  const photoFileHandle = React.useRef<FileUploaderHandle | null>(null);
 
   // Line items initial state
   const [items, setItems] = React.useState<ReceivingLineItem[]>(() => {
@@ -234,6 +280,33 @@ export default function NewReceivingScreen() {
     ];
   });
 
+  const allReceivingUniqueSerials = React.useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const line of items) {
+      for (const sn of parseSerialTokens(line.snInput)) {
+        const key = sn.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(sn);
+        }
+      }
+    }
+    return out;
+  }, [items]);
+
+  const { dbMatches: receivingDbMatches, checkingDb: checkingReceivingDb } = useSerialDbCheck(
+    allReceivingUniqueSerials,
+    allReceivingUniqueSerials.length > 0,
+  );
+  const receivingDbMatchMap = React.useMemo(() => {
+    const map = new Map<string, (typeof receivingDbMatches)[number]>();
+    for (const m of receivingDbMatches) {
+      map.set(m.sn.toLowerCase(), m);
+    }
+    return map;
+  }, [receivingDbMatches]);
+
   function handleSelectSourceType(type: SourceType) {
     setSourceType(type);
     if (type === "DRAFT") {
@@ -249,7 +322,7 @@ export default function NewReceivingScreen() {
     } else if (type === "REQUEST") {
       const targetReq = purchaseRequests.find((r) => String(r.id) === String(selectedReqId)) || eligibleRequests[0];
       if (targetReq) {
-        setDirectSupplier(String(targetReq.supplier || "Supplier Ritel"));
+        setDirectSupplier(String(targetReq.supplier || "Pemasok Ritel"));
         setNotes(`Ref Request: ${targetReq.nomor} — ${targetReq.purpose || targetReq.tujuan || ""}`);
         setItems(getRequestLineItems(targetReq));
       }
@@ -276,7 +349,7 @@ export default function NewReceivingScreen() {
     setSelectedReqId(reqId);
     const targetReq = purchaseRequests.find((r) => String(r.id) === String(reqId));
     if (targetReq) {
-      setDirectSupplier(String(targetReq.supplier || "Supplier Ritel"));
+      setDirectSupplier(String(targetReq.supplier || "Pemasok Ritel"));
       setNotes(`Ref Request: ${targetReq.nomor} — ${targetReq.purpose || targetReq.tujuan || ""}`);
       setItems(getRequestLineItems(targetReq));
     }
@@ -367,7 +440,7 @@ export default function NewReceivingScreen() {
       unit: newSatuan,
       berSN: newHasSerial,
       hasSerial: newHasSerial,
-      hargaBeli: Number(newHargaBeli.replace(/\D/g, "")) || 0,
+      ...(!hidePrice ? { hargaBeli: Number(newHargaBeli.replace(/\D/g, "")) || 0 } : {}),
       min: 5,
     };
 
@@ -387,15 +460,15 @@ export default function NewReceivingScreen() {
       return;
     }
     if (sourceType === "REQUEST" && !selectedReqId) {
-      toast("Pilih request barang terlebih dahulu", "danger");
+      toast("Pilih permintaan barang terlebih dahulu", "danger");
       return;
     }
     if (sourceType === "PO" && !selectedPo) {
-      toast("Pilih PO Supplier terlebih dahulu", "danger");
+      toast("Pilih PO Pemasok terlebih dahulu", "danger");
       return;
     }
     if (sourceType === "DIRECT" && !directSupplier.trim()) {
-      toast("Isi nama supplier / toko penerimaan langsung", "danger");
+      toast("Isi nama pemasok / toko penerimaan langsung", "danger");
       return;
     }
     if (items.length === 0) {
@@ -403,7 +476,8 @@ export default function NewReceivingScreen() {
       return;
     }
 
-    // Validate SN for serialized items: pastikan jumlah SN persis sama dengan Qty
+    // Validate SN for serialized items: cek duplikat (input, lintas baris, DB) & kecocokan Qty
+    const seenAcrossLines = new Set<string>();
     for (const line of items) {
       const prod = products.find((p) => Number(p.id) === line.productId);
       const isSn = line.hasSerial !== undefined
@@ -413,38 +487,67 @@ export default function NewReceivingScreen() {
           : false);
 
       if (isSn) {
-        const rawSns = line.serials.length > 0
-          ? line.serials
-          : line.snInput
-              .split(/[\n,;]+/)
-              .map((s) => s.trim().toUpperCase())
-              .filter(Boolean);
-        if (rawSns.length === 0) {
+        const snSource = line.snInput.trim() ? line.snInput : line.serials.join("\n");
+        const analysis = analyzeSerialInput(snSource, seenAcrossLines);
+        if (analysis.rawCount === 0) {
           toast(`Serial Number untuk produk ${prod?.nama || "Barang"} wajib diisi (${line.qty} unit)`, "danger");
           return;
         }
-        if (rawSns.length !== line.qty) {
+        if (analysis.inputDuplicateCount > 0) {
           toast(
-            `Jumlah Serial Number (${rawSns.length} SN) tidak sesuai dengan Qty penerimaan (${line.qty} unit) untuk produk ${prod?.nama || "Barang"}`,
-            "danger"
+            `Terdapat ${analysis.inputDuplicateCount} SN duplikat pada produk ${prod?.nama || "Barang"}. Hapus duplikat terlebih dahulu.`,
+            "danger",
           );
           return;
         }
+        if (analysis.crossDuplicates.length > 0) {
+          toast(
+            `SN ${analysis.crossDuplicates.slice(0, 3).join(", ")} sudah dimasukkan di baris barang lain pada penerimaan ini.`,
+            "danger",
+          );
+          return;
+        }
+        const existingInDb = analysis.uniqueSerials.filter((sn) =>
+          receivingDbMatchMap.has(sn.toLowerCase()),
+        );
+        if (existingInDb.length > 0) {
+          toast(
+            `SN ${existingInDb.slice(0, 3).join(", ")} sudah terdaftar di sistem (tidak boleh duplikat).`,
+            "danger",
+          );
+          return;
+        }
+        if (analysis.uniqueSerials.length !== line.qty) {
+          toast(
+            `Jumlah Serial Number unik (${analysis.uniqueSerials.length} SN) tidak sesuai dengan Qty penerimaan (${line.qty} unit) untuk produk ${prod?.nama || "Barang"}`,
+            "danger",
+          );
+          return;
+        }
+        analysis.uniqueSerials.forEach((sn) => seenAcrossLines.add(sn.toLowerCase()));
       }
     }
 
-    const fileId = (await fileHandle.current?.flush()) ?? undefined;
+    const uploadedDoFileId = (await doFileHandle.current?.flush()) ?? undefined;
+    const uploadedPhotoFileId = (await photoFileHandle.current?.flush()) ?? undefined;
     const wh = warehouses.find((w) => w.nama === selectedGudang);
+    if (!wh?.id) {
+      toast(
+        warehouses.length === 0
+          ? "Belum ada gudang. Tambahkan gudang terlebih dahulu di bagian Gudang Penerima."
+          : "Pilih gudang penerima terlebih dahulu",
+        "danger",
+      );
+      return;
+    }
 
     const payloadItems = items.map((line) => {
       const prod = products.find((p) => Number(p.id) === line.productId);
-      const isSn = !!(prod?.berSN || prod?.hasSerial);
-      const sns = line.serials.length > 0
-        ? line.serials
-        : line.snInput
-            .split(/[\n,;]+/)
-            .map((s) => s.trim().toUpperCase())
-            .filter(Boolean);
+      const isSn = line.hasSerial !== undefined
+        ? !!line.hasSerial
+        : !!(prod?.berSN || prod?.hasSerial);
+      const snSource = line.snInput.trim() ? line.snInput : line.serials.join("\n");
+      const sns = analyzeSerialInput(snSource).uniqueSerials;
 
       return {
         productId: line.productId,
@@ -465,45 +568,24 @@ export default function NewReceivingScreen() {
 
     // Alur 1: Melanjutkan Draft Penerimaan yang sudah ada
     if (sourceType === "DRAFT" && selectedDraft) {
-      const effectiveFileId = fileId ?? selectedDraft.fileId;
-      await patchRow("receiving", String(selectedDraft.id), {
+      const draftDoFileId =
+        selectedDraft.receiptFileId ??
+        (selectedDraft.photoFileId ? undefined : selectedDraft.fileId);
+      const doFileId = uploadedDoFileId ?? (draftDoFileId ? Number(draftDoFileId) : undefined);
+      const photoFileId =
+        uploadedPhotoFileId ??
+        (selectedDraft.photoFileId ? Number(selectedDraft.photoFileId) : undefined);
+      const ok = await patchRow("receiving", String(selectedDraft.id), {
         status: "DITERIMA",
         conditionNote: notes || selectedDraft.conditionNote,
         catatan: notes || selectedDraft.conditionNote,
         warehouseId: wh?.id ? Number(wh.id) : undefined,
         items: payloadItems,
-        ...(effectiveFileId ? { fileId: effectiveFileId, receiptFileId: effectiveFileId, photoFileId: effectiveFileId } : {}),
+        ...(doFileId ? { fileId: doFileId, receiptFileId: doFileId } : {}),
+        ...(photoFileId ? { photoFileId } : {}),
       });
 
-      // Update Purchase Request jika ada relasi
-      const rawReqId = selectedDraft.requestId || selectedDraft.requestNumber;
-      const targetReq = (data["purchase-requests"] ?? []).find(
-        (r) => String(r.id) === String(rawReqId) || r.nomor === rawReqId
-      );
-      const effReqId = targetReq?.id ?? (rawReqId && !isNaN(Number(rawReqId)) ? rawReqId : null);
-      if (effReqId) {
-        await patchRow("purchase-requests", String(effReqId), {
-          status: "DITERIMA",
-          ...(effectiveFileId ? { doFileId: effectiveFileId } : {}),
-        }).catch(() => {});
-      }
-
-      // Update PO Supplier jika ada relasi langsung atau via request
-      const draftPoId =
-        selectedDraft.supplierPoId && String(selectedDraft.supplierPoId) !== "-"
-          ? String(selectedDraft.supplierPoId)
-          : (effReqId
-              ? (data["supplier-pos"] ?? []).find((p) => String(p.requestId) === String(effReqId))?.id
-              : undefined);
-
-      if (draftPoId) {
-        await patchRow("supplier-pos", String(draftPoId), {
-          pengiriman: "Sampai",
-          ...(effectiveFileId ? { doFileId: effectiveFileId } : {}),
-        }).catch(() => {});
-        await setStatus("supplier-pos", String(draftPoId), "Sampai").catch(() => {});
-      }
-
+      if (!ok) return; // pesan error sudah ditampilkan
       toast("Penerimaan barang berhasil diproses! Stok bertambah dan dokumen diperbarui.");
       router.replace("/stock");
       return;
@@ -514,8 +596,8 @@ export default function NewReceivingScreen() {
       const row = {
         nomor: `TB/${new Date().getFullYear()}/${Math.floor(Math.random() * 800) + 100}`,
         requestId: Number(selectedReq.id),
-        supplier: selectedReq.supplier || "Supplier Ritel",
-        supplierName: selectedReq.supplier || "Supplier Ritel",
+        supplier: selectedReq.supplier || "Pemasok Ritel",
+        supplierName: selectedReq.supplier || "Pemasok Ritel",
         gudang: selectedGudang,
         warehouseId: wh?.id ? Number(wh.id) : undefined,
         item: itemsSummary,
@@ -524,30 +606,13 @@ export default function NewReceivingScreen() {
         penerima: user?.name || "Petugas Gudang",
         status: "Diterima",
         catatan: notes,
-        fileId,
-        receiptFileId: fileId,
-        photoFileId: fileId,
+        fileId: uploadedDoFileId,
+        receiptFileId: uploadedDoFileId,
+        photoFileId: uploadedPhotoFileId,
       };
 
-      await addRow("receiving", row);
-      await patchRow("purchase-requests", String(selectedReq.id), {
-        status: "DITERIMA",
-        ...(fileId ? { doFileId: fileId } : {}),
-      }).catch(() => {});
-
-      // Update PO Supplier jika request ini memiliki PO terkait
-      const linkedPo = (data["supplier-pos"] ?? []).find(
-        (p) => String(p.requestId) === String(selectedReq.id) || p.request === selectedReq.nomor
-      );
-      if (linkedPo?.id) {
-        await patchRow("supplier-pos", String(linkedPo.id), {
-          pengiriman: "Sampai",
-          ...(fileId ? { doFileId: fileId } : {}),
-        }).catch(() => {});
-        await setStatus("supplier-pos", String(linkedPo.id), "Sampai").catch(() => {});
-      }
-
-      toast("Penerimaan dari Request Barang berhasil disimpan & stok bertambah!");
+      if (!(await addRow("receiving", row))) return;
+      toast("Penerimaan dari Permintaan Barang berhasil disimpan & stok bertambah!");
       router.replace("/stock");
       return;
     }
@@ -567,29 +632,12 @@ export default function NewReceivingScreen() {
       penerima: user?.name || "Petugas Gudang",
       status: "Diterima",
       catatan: notes,
-      fileId,
-      receiptFileId: fileId,
-      photoFileId: fileId,
+      fileId: uploadedDoFileId,
+      receiptFileId: uploadedDoFileId,
+      photoFileId: uploadedPhotoFileId,
     };
 
-    await addRow("receiving", row);
-    if (sourceType === "PO" && po?.id) {
-      await patchRow("supplier-pos", String(po.id), {
-        pengiriman: "Sampai",
-        ...(fileId ? { doFileId: fileId } : {}),
-      }).catch(() => {});
-      await setStatus("supplier-pos", String(po.id), "Sampai").catch(() => {});
-
-      // Sinkronisasi ke Request Barang jika PO ini terhubung ke Request
-      const targetReqId = po.requestId || (po.request && (data["purchase-requests"] ?? []).find((r) => r.nomor === po.request)?.id);
-      if (targetReqId) {
-        await patchRow("purchase-requests", String(targetReqId), {
-          status: "DITERIMA",
-          ...(fileId ? { doFileId: fileId } : {}),
-        }).catch(() => {});
-      }
-    }
-
+    if (!(await addRow("receiving", row))) return;
     toast("Penerimaan barang berhasil disimpan, stok bertambah & DO terhubung ke PO");
     router.replace("/stock");
   }
@@ -631,7 +679,7 @@ export default function NewReceivingScreen() {
               className="flex-1 min-w-[140px]"
             >
               <PackageCheck size={16} color={sourceType === "PO" ? colors.background : colors.text} />
-              <Text>Dari PO Supplier</Text>
+              <Text>Dari PO Pemasok</Text>
             </Button>
             <Button
               size="sm"
@@ -653,57 +701,100 @@ export default function NewReceivingScreen() {
                   </Text>
                 </View>
               ) : (
-                <SearchableSelect
+                <DraftReceivingSelect
                   value={
                     selectedDraft
-                      ? `${selectedDraft.nomor} — ${selectedDraft.supplier || selectedDraft.supplierName || "Supplier"}`
+                      ? `${selectedDraft.nomor} — ${selectedDraft.supplier || selectedDraft.supplierName || "Pemasok"}`
                       : ""
                   }
-                  onChange={(label) => {
-                    const match = pendingReceivings.find(
-                      (d) => `${d.nomor} — ${d.supplier || d.supplierName || "Supplier"}` === label
-                    );
-                    if (match) handleSelectDraft(String(match.id));
+                  receivingId={selectedDraftId}
+                  receivings={pendingReceivings}
+                  onChange={(d) => {
+                    if (d) handleSelectDraft(String(d.id));
                   }}
-                  options={pendingReceivings.map((d) => `${d.nomor} — ${d.supplier || d.supplierName || "Supplier"}`)}
-                  placeholder="Pilih nomor draft penerimaan"
+                  placeholder="Pilih data draft penerimaan..."
                 />
               )}
             </FormField>
           ) : sourceType === "REQUEST" ? (
-            <FormField label="Pilih Purchase Request yang Sudah Disetujui / Dikirim" required>
-              <SearchableSelect
+            <FormField label="Pilih Permintaan Barang (Purchase Request) yang Sudah Disetujui / Dikirim" required>
+              <PurchaseRequestSelect
                 value={
                   selectedReq
-                    ? `${selectedReq.nomor} — ${selectedReq.purpose || selectedReq.tujuan || "Request"}`
+                    ? `${selectedReq.nomor} — ${selectedReq.purpose || selectedReq.tujuan || "Permintaan"}`
                     : ""
                 }
-                onChange={(label) => {
-                  const match = eligibleRequests.find(
-                    (r) => `${r.nomor} — ${r.purpose || r.tujuan || "Request"}` === label
-                  );
-                  if (match) handleSelectRequest(String(match.id));
+                requestId={selectedReqId}
+                requests={eligibleRequests}
+                onChange={(r) => {
+                  if (r) handleSelectRequest(String(r.id));
                 }}
-                options={eligibleRequests.map((r) => `${r.nomor} — ${r.purpose || r.tujuan || "Request"}`)}
-                placeholder="Pilih nomor purchase request"
+                placeholder="Pilih purchase request..."
               />
             </FormField>
           ) : sourceType === "PO" ? (
-            <FormField label="Pilih PO Supplier" required>
-              <SearchableSelect
+            <FormField label="Pilih PO Pemasok" required>
+              <SupplierPoSelect
                 value={selectedPo}
-                onChange={(value) => handleSelectPo(value)}
-                options={pos.map((p) => p.nomor)}
-                placeholder="Pilih nomor PO"
+                pos={pos}
+                onChange={(p) => {
+                  handleSelectPo(p ? (p.nomor || p.number || "") : "");
+                }}
+                placeholder="Pilih nomor PO pemasok..."
               />
             </FormField>
           ) : (
-            <FormField label="Nama Supplier / Toko / Vendor" required>
-              <Input
-                value={directSupplier}
-                onChangeText={setDirectSupplier}
-                placeholder="Contoh: PT Hikvision Pratama / Toko Listrik Glodok"
-              />
+            <FormField label="Nama Pemasok / Toko / Vendor" required>
+              <View className="gap-2 w-full">
+                <View className="flex-row items-center gap-1.5 bg-panel/60 p-1 rounded-lg border border-border w-full">
+                  <Pressable
+                    onPress={() => setSupplierInputMode("master")}
+                    className={cn(
+                      "flex-1 py-1.5 rounded-md flex-row items-center justify-center gap-1.5",
+                      supplierInputMode === "master" ? "bg-primary text-background shadow-xs" : "hover:bg-panel"
+                    )}
+                  >
+                    <Building2 size={13} color={supplierInputMode === "master" ? colors.background : colors.muted} />
+                    <Text className={cn("text-xs font-semibold", supplierInputMode === "master" ? "text-background" : "text-foreground")}>
+                      Pilih dari Master Vendor
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setSupplierInputMode("manual")}
+                    className={cn(
+                      "flex-1 py-1.5 rounded-md flex-row items-center justify-center gap-1.5",
+                      supplierInputMode === "manual" ? "bg-primary text-background shadow-xs" : "hover:bg-panel"
+                    )}
+                  >
+                    <Store size={13} color={supplierInputMode === "manual" ? colors.background : colors.muted} />
+                    <Text className={cn("text-xs font-semibold", supplierInputMode === "manual" ? "text-background" : "text-foreground")}>
+                      Tulis Manual (Toko Lepas / Sekali Beli)
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View className="w-full">
+                  {supplierInputMode === "master" ? (
+                    <SupplierSelect
+                      value={directSupplier}
+                      onChange={(name) => setDirectSupplier(name || "")}
+                      placeholder="Cari & pilih supplier dari master (tabel)..."
+                    />
+                  ) : (
+                    <Input
+                      value={directSupplier}
+                      onChangeText={setDirectSupplier}
+                      placeholder="Contoh: Toko Listrik Glodok / Toko Baut Glodok Makmur"
+                      className="w-full"
+                    />
+                  )}
+                </View>
+                <Text className="text-[11px] text-muted-foreground">
+                  {supplierInputMode === "master"
+                    ? "Memilih dari vendor rekanan terdaftar di master data."
+                    : "Gunakan mode ini jika belanja lepas sekali beli di toko ritel yang tidak perlu didaftarkan di master vendor."}
+                </Text>
+              </View>
             </FormField>
           )}
 
@@ -723,30 +814,53 @@ export default function NewReceivingScreen() {
 
           {sourceType === "REQUEST" && selectedReq && (
             <View className="bg-panel/50 border-border rounded-xl border p-3.5 gap-1.5">
-              <Text className="text-text-secondary text-xs">Informasi Request Barang:</Text>
+              <Text className="text-text-secondary text-xs">Informasi Permintaan Barang:</Text>
               <Text className="text-sm font-semibold">{selectedReq.nomor} — {selectedReq.tujuan || selectedReq.purpose}</Text>
-              <Text className="text-xs text-muted-foreground">Supplier: {selectedReq.supplier || "Supplier Ritel"}</Text>
+              <Text className="text-xs text-muted-foreground">Supplier: {selectedReq.supplier || "Pemasok Ritel"}</Text>
               <Text className="text-xs text-muted-foreground">Item: {selectedReq.item || "-"}</Text>
             </View>
           )}
 
           {sourceType === "PO" && po && (
             <View className="bg-panel/50 border-border rounded-xl border p-3.5 gap-1.5">
-              <Text className="text-text-secondary text-xs">Informasi PO Supplier:</Text>
+              <Text className="text-text-secondary text-xs">Informasi PO Pemasok:</Text>
               <Text className="text-sm font-semibold">{po.supplier}</Text>
               <Text className="text-muted-foreground text-xs">Barang PO: {po.item || "-"}</Text>
             </View>
           )}
 
           <View className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <FormField label="Gudang Penerima" required>
-              <SearchableSelect
-                value={selectedGudang}
-                onChange={setSelectedGudang}
-                options={warehouses.map((w) => String(w.nama))}
-                placeholder="Pilih gudang penerima"
-              />
-            </FormField>
+            {warehouses.length === 0 ? (
+              <View className="gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 md:col-span-2">
+                <Text className="text-sm font-bold text-amber-800 dark:text-amber-300">Belum ada gudang</Text>
+                <Text className="text-xs text-muted-foreground">
+                  Tambahkan gudang penerima dulu supaya stok bisa dicatat.
+                </Text>
+                <View className="flex-row flex-wrap items-end gap-2">
+                  <View className="min-w-[160px] flex-1 gap-1">
+                    <Text className="text-xs text-muted-foreground">Nama gudang</Text>
+                    <Input value={newWhName} onChangeText={setNewWhName} placeholder="Contoh: Gudang Utama" />
+                  </View>
+                  <View className="min-w-[120px] flex-1 gap-1">
+                    <Text className="text-xs text-muted-foreground">Kota (opsional)</Text>
+                    <Input value={newWhCity} onChangeText={setNewWhCity} placeholder="Bekasi" />
+                  </View>
+                  <Button size="sm" onPress={handleAddWarehouse} disabled={addingWh} className="h-10 px-3">
+                    <Plus size={15} color="#fff" />
+                    <Text className="text-xs font-semibold text-white">{addingWh ? "Menyimpan..." : "Tambah Gudang"}</Text>
+                  </Button>
+                </View>
+              </View>
+            ) : (
+              <FormField label="Gudang Penerima" required hint={!selectedGudang ? "Pilih gudang tempat barang disimpan" : undefined}>
+                <SearchableSelect
+                  value={selectedGudang}
+                  onChange={setSelectedGudang}
+                  options={warehouses.map((w) => String(w.nama))}
+                  placeholder="Pilih gudang penerima"
+                />
+              </FormField>
+            )}
 
             <FormField label="Tanggal Penerimaan" required>
               <DatePicker
@@ -756,14 +870,6 @@ export default function NewReceivingScreen() {
               />
             </FormField>
           </View>
-
-          <FormField label="Catatan Kondisi Fisik / Nomor DO Supplier">
-            <Input
-              value={notes}
-              onChangeText={setNotes}
-              placeholder="Contoh: No DO DO-2026/089, kardus utuh, segel baik"
-            />
-          </FormField>
         </View>
       </Panel>
 
@@ -829,14 +935,21 @@ export default function NewReceivingScreen() {
                 <View className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <View className="md:col-span-2">
                     <FormField label="Pilih Produk Master" required>
-                      <SearchableSelect
+                      <ProductSelect
+                        productId={line.productId}
                         value={prod?.nama ? String(prod.nama) : ""}
-                        onChange={(name) => {
-                          const found = products.find((p) => p.nama === name);
-                          if (found) handleUpdateItem(line.id, { productId: Number(found.id) });
+                        onChange={(p) => {
+                          if (p) {
+                            handleUpdateItem(line.id, {
+                              productId: Number(p.id),
+                              hasSerial:
+                                p.berSN !== undefined || (p as any).hasSerial !== undefined
+                                  ? Boolean(p.berSN ?? (p as any).hasSerial)
+                                  : undefined,
+                            });
+                          }
                         }}
-                        options={products.map((p) => String(p.nama))}
-                        placeholder="Cari nama produk / SKU"
+                        placeholder="Pilih produk dari master katalog (tabel)..."
                       />
                     </FormField>
                   </View>
@@ -875,23 +988,42 @@ export default function NewReceivingScreen() {
                     </View>
                     <Textarea
                       value={line.snInput}
-                      onChangeText={(v) => handleUpdateItem(line.id, { snInput: v })}
+                      onChangeText={(v) => handleUpdateItem(line.id, { snInput: v, serials: [] })}
                       placeholder={`Contoh: SN-${prod?.sku || "DEV"}-001\nSN-${prod?.sku || "DEV"}-002`}
                       numberOfLines={2}
                     />
                     {(() => {
-                      const count = line.snInput.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean).length;
-                      const isMatch = count === line.qty;
+                      const otherLineSerials: string[] = [];
+                      for (const other of items) {
+                        if (other.id === line.id) continue;
+                        otherLineSerials.push(...parseSerialTokens(other.snInput));
+                      }
+                      const lineAnalysis = analyzeSerialInput(line.snInput, otherLineSerials);
+                      const lineDbMatches = lineAnalysis.uniqueSerials
+                        .map((sn) => receivingDbMatchMap.get(sn.toLowerCase()))
+                        .filter((m): m is NonNullable<typeof m> => Boolean(m));
+                      const lineDbSet = new Set(lineDbMatches.map((m) => m.sn.toLowerCase()));
                       return (
-                        <Text
-                          className={`text-[11px] ${
-                            isMatch ? "text-success font-medium" : "text-amber-500 font-semibold"
-                          }`}
-                        >
-                          {isMatch
-                            ? `✓ ${count} dari ${line.qty} SN dimasukkan (Pas)`
-                            : `Perhatian: ${count} dari ${line.qty} SN dimasukkan (${count < line.qty ? "Kurang" : "Kelebihan"} ${Math.abs(count - line.qty)} SN)`}
-                        </Text>
+                        <SerialCheckSummary
+                          analysis={lineAnalysis}
+                          dbMatches={lineDbMatches}
+                          checkingDb={checkingReceivingDb && lineAnalysis.uniqueSerials.length > 0}
+                          targetQty={line.qty}
+                          requireExactTarget
+                          compact
+                          onRemoveDuplicates={() =>
+                            handleUpdateItem(line.id, {
+                              snInput: dedupeSerialText(line.snInput),
+                              serials: [],
+                            })
+                          }
+                          onRemoveExistingDb={() =>
+                            handleUpdateItem(line.id, {
+                              snInput: dedupeSerialText(line.snInput, lineDbSet),
+                              serials: [],
+                            })
+                          }
+                        />
                       );
                     })()}
                   </View>
@@ -919,17 +1051,62 @@ export default function NewReceivingScreen() {
         </View>
       </Panel>
 
-      {/* Panel 3: File DO & Foto Dokumentasi */}
-      <Panel title="File Delivery Order (DO) & Foto Dokumentasi">
-        <FileUploader
-          label="Upload File DO / Surat Jalan Supplier & Bukti Fisik (Gambar / PDF)"
-          kind="semua"
-          accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.webp"
-          allowedExtensions={["jpg", "jpeg", "png", "webp", "pdf"]}
-          hint="Mendukung Gambar (JPG, PNG, WEBP) atau Dokumen PDF. File DO otomatis terhubung ke Penerimaan, Request Barang, dan PO Supplier."
-          category="penerimaan"
-          handleRef={(h) => { fileHandle.current = h; }}
-        />
+      {/* Panel 3: Kondisi Barang */}
+      <Panel
+        title="Kondisi Barang"
+        subtitle="Catat kondisi fisik barang saat diterima dan unboxing"
+      >
+        <View className="gap-3">
+          <FormField label="Catatan Kondisi Fisik / Nomor DO Pemasok">
+            <Textarea
+              value={notes}
+              onChangeText={setNotes}
+              placeholder="Contoh: No DO DO-2026/089, kardus utuh, segel baik, tidak ada penyok"
+              numberOfLines={3}
+            />
+          </FormField>
+          <View className="rounded-xl border border-primary/20 bg-primary/5 p-3">
+            <Text className="text-xs text-muted-foreground">
+              Foto kondisi barang diunggah terpisah di section Dokumen Penerimaan. Catatan ini akan tampil sebagai
+              keterangan kondisi pada detail penerimaan.
+            </Text>
+          </View>
+        </View>
+      </Panel>
+
+      {/* Panel 4: Dokumen Penerimaan */}
+      <Panel
+        title="Dokumen Penerimaan"
+        subtitle="File DO dan foto kondisi barang disimpan sebagai dua lampiran terpisah"
+      >
+        <View className="gap-4">
+          <FileUploader
+            label="File Delivery Order (DO) / Surat Jalan Pemasok"
+            kind="semua"
+            accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.webp"
+            allowedExtensions={["jpg", "jpeg", "png", "webp", "pdf"]}
+            hint="Mendukung Gambar (JPG, PNG, WEBP) atau Dokumen PDF. File DO otomatis terhubung ke Penerimaan, Permintaan Barang, dan PO Pemasok."
+            category="penerimaan"
+            handleRef={(h) => { doFileHandle.current = h; }}
+          />
+
+          <View className="rounded-xl border border-border/70 bg-panel/40 p-3">
+            <Text className="text-xs font-semibold text-foreground">Foto Kondisi Barang</Text>
+            <Text className="text-[11px] text-muted-foreground mt-0.5">
+              Unggah foto fisik barang/kardus saat diterima. File ini tidak akan menimpa atau mengisi file DO.
+            </Text>
+            <View className="mt-3">
+              <FileUploader
+                label="Upload Foto Kondisi Barang"
+                kind="foto"
+                accept="image/*,.jpg,.jpeg,.png,.webp"
+                allowedExtensions={["jpg", "jpeg", "png", "webp"]}
+                category="penerimaan-kondisi"
+                handleRef={(h) => { photoFileHandle.current = h; }}
+              />
+            </View>
+          </View>
+        </View>
       </Panel>
 
       {/* Tombol Simpan */}
@@ -990,7 +1167,8 @@ export default function NewReceivingScreen() {
                 <SearchableSelect
                   value={newSatuan}
                   onChange={setNewSatuan}
-                  options={["unit", "roll", "meter", "box", "pcs", "pack", "set"]}
+                  options={PRODUCT_UNITS}
+                  allowCustom
                 />
               </FormField>
             </View>
@@ -1016,14 +1194,16 @@ export default function NewReceivingScreen() {
               </View>
             </FormField>
 
-            <FormField label="Estimasi Harga Beli (Rp)">
-              <Input
-                value={newHargaBeli}
-                onChangeText={(v) => setNewHargaBeli(v.replace(/\D/g, ""))}
-                keyboardType="numeric"
-                placeholder="Contoh: 750000"
-              />
-            </FormField>
+            {!hidePrice ? (
+              <FormField label="Estimasi Harga Beli (Rp)">
+                <Input
+                  value={newHargaBeli}
+                  onChangeText={(v) => setNewHargaBeli(v.replace(/\D/g, ""))}
+                  keyboardType="numeric"
+                  placeholder="Contoh: 750000"
+                />
+              </FormField>
+            ) : null}
           </View>
 
           <DialogFooter>

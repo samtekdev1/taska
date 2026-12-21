@@ -6,30 +6,34 @@ import {
   Calendar,
   CreditCard,
   History,
+  Users,
   Settings,
   Plus,
+  MessageSquare,
 } from "lucide-react-native";
 import { useApp } from "@/store/app-store";
-import { api } from "@/services/api";
+import { api, uploadFile } from "@/services/api";
 import { colors } from "@/tokens";
-import { PageHeader } from "@/components/taska/basics";
+import { PageHeader } from "@/components/akuntra/basics";
 import { Button } from "@/components/ui/button";
-import { formatThousands } from "@/lib/format";
+import { useBreakpoint } from "@/hooks/use-breakpoint";
 
-import { TabType, formatPeriodLabel } from "@/modules/hr/types";
-import { MyAttendanceTab } from "@/modules/hr/components/my-attendance-tab";
+import { TabType } from "@/modules/hr/types";
+import { MyAttendanceTab, type AttendanceSubmitPayload } from "@/modules/hr/components/my-attendance-tab";
 import { TeamAttendanceTab } from "@/modules/hr/components/team-attendance-tab";
 import { PayrollTab } from "@/modules/hr/components/payroll-tab";
 import { PayrollHistoryTab } from "@/modules/hr/components/payroll-history-tab";
-import { PayrollConfigTab } from "@/modules/hr/components/payroll-config-tab";
+import { EmployeeMasterTab } from "@/modules/hr/components/employee-master-tab";
+import { PayrollPayDialog, type PayTarget } from "@/modules/hr/components/payroll-pay-dialog";
 import { SalarySlipDialog } from "@/modules/hr/components/salary-slip-dialog";
-import { EditSalaryConfigDialog } from "@/modules/hr/components/edit-salary-config-dialog";
 import { ManualAttendanceDialog } from "@/modules/hr/components/manual-attendance-dialog";
 import { AttendanceDetailDialog } from "@/modules/hr/components/attendance-detail-dialog";
 import { ScheduleSettingsDialog } from "@/modules/hr/components/schedule-settings-dialog";
+import { WhatsappDialog } from "@/components/akuntra/whatsapp-dialog";
 
 export default function HrScreen() {
   const { user, toast } = useApp();
+  const { isMobile } = useBreakpoint();
   const roleLower = (user?.role || "").toLowerCase();
   const isFinanceOrAdmin = ["super_admin", "admin", "bos", "finance", "hr"].includes(roleLower);
   const isSuperAdminOrBos = ["super_admin", "bos", "admin", "hr"].includes(roleLower);
@@ -75,6 +79,7 @@ export default function HrScreen() {
 
   // Settings Modal (Work Schedule & Overtime)
   const [scheduleModalOpen, setScheduleModalOpen] = React.useState(false);
+  const [waModalOpen, setWaModalOpen] = React.useState(false);
   const [workStartTime, setWorkStartTime] = React.useState("08:00");
   const [workEndTime, setWorkEndTime] = React.useState("17:00");
   const [lateTolerance, setLateTolerance] = React.useState("15");
@@ -84,6 +89,16 @@ export default function HrScreen() {
   const [otThresholdHours, setOtThresholdHours] = React.useState("8");
   const [otMinMinutes, setOtMinMinutes] = React.useState("30");
   const [otRatePerHour, setOtRatePerHour] = React.useState("0");
+  const [officeName, setOfficeName] = React.useState("Kantor Pusat");
+  const [officeLatitude, setOfficeLatitude] = React.useState("");
+  const [officeLongitude, setOfficeLongitude] = React.useState("");
+  const [officeRadiusMeters, setOfficeRadiusMeters] = React.useState("150");
+  const [requirePhotoOnAttendance, setRequirePhotoOnAttendance] = React.useState(true);
+  const [requireGpsOnAttendance, setRequireGpsOnAttendance] = React.useState(true);
+  const [fieldRolesText, setFieldRolesText] = React.useState(
+    "teknisi, sales, driver, lapangan, super_admin, bos",
+  );
+  const [attSettings, setAttSettings] = React.useState<any>(null);
   const [savingSchedule, setSavingSchedule] = React.useState(false);
 
   // ── State: Payroll & Gaji ──
@@ -105,14 +120,7 @@ export default function HrScreen() {
 
   // ── State: Konfigurasi Gaji ──
   const [configs, setConfigs] = React.useState<any[]>([]);
-  const [loadingConfigs, setLoadingConfigs] = React.useState(false);
-  const [editConfigModalOpen, setEditConfigModalOpen] = React.useState(false);
-  const [editConfigTarget, setEditConfigTarget] = React.useState<any>(null);
-  const [editBasicSalary, setEditBasicSalary] = React.useState("");
-  const [editAllowance, setEditAllowance] = React.useState("");
-  const [editPtkp, setEditPtkp] = React.useState("TK/0");
-  const [editHasNpwpLabel, setEditHasNpwpLabel] = React.useState("Punya NPWP");
-  const [editCustomRate, setEditCustomRate] = React.useState("");
+  const [payTarget, setPayTarget] = React.useState<PayTarget | null>(null);
 
   // Users options
   const [userOptions, setUserOptions] = React.useState<any[]>([]);
@@ -175,42 +183,52 @@ export default function HrScreen() {
     }
   }, []);
 
-  const fetchConfigs = React.useCallback(async () => {
-    try {
-      setLoadingConfigs(true);
-      const res = await api<any[]>("GET", "/hr/payroll/configs");
-      setConfigs(res || []);
-      setUserOptions((res || []).map((c: any) => c.user).filter(Boolean));
-    } catch (e: any) {
-      console.warn("Error fetching configs:", e?.message);
-    } finally {
-      setLoadingConfigs(false);
-    }
+
+  const applyScheduleSettings = React.useCallback((res: any) => {
+    if (!res) return;
+    setAttSettings(res);
+    if (res.workStartTime) setWorkStartTime(res.workStartTime);
+    if (res.workEndTime) setWorkEndTime(res.workEndTime);
+    if (res.lateToleranceMinutes !== undefined) setLateTolerance(String(res.lateToleranceMinutes));
+    if (res.breakStartTime) setBreakStartTime(res.breakStartTime);
+    if (res.breakEndTime) setBreakEndTime(res.breakEndTime);
+    if (res.overtimeCalculationMode) setOtCalculationMode(res.overtimeCalculationMode);
+    if (res.overtimeThresholdHours !== undefined) setOtThresholdHours(String(res.overtimeThresholdHours));
+    if (res.overtimeMinMinutes !== undefined) setOtMinMinutes(String(res.overtimeMinMinutes));
+    if (res.overtimeRatePerHour !== undefined) setOtRatePerHour(String(res.overtimeRatePerHour));
+    if (res.officeName !== undefined) setOfficeName(String(res.officeName || "Kantor Pusat"));
+    setOfficeLatitude(res.officeLatitude != null ? String(res.officeLatitude) : "");
+    setOfficeLongitude(res.officeLongitude != null ? String(res.officeLongitude) : "");
+    if (res.officeRadiusMeters !== undefined) setOfficeRadiusMeters(String(res.officeRadiusMeters));
+    if (res.requirePhotoOnAttendance !== undefined) setRequirePhotoOnAttendance(Boolean(res.requirePhotoOnAttendance));
+    if (res.requireGpsOnAttendance !== undefined) setRequireGpsOnAttendance(Boolean(res.requireGpsOnAttendance));
+    if (Array.isArray(res.fieldRoles)) setFieldRolesText(res.fieldRoles.join(", "));
   }, []);
 
   const fetchScheduleSettings = React.useCallback(async () => {
     try {
       const res = await api<any>("GET", "/hr/attendance/settings");
-      if (res) {
-        if (res.workStartTime) setWorkStartTime(res.workStartTime);
-        if (res.workEndTime) setWorkEndTime(res.workEndTime);
-        if (res.lateToleranceMinutes !== undefined) setLateTolerance(String(res.lateToleranceMinutes));
-        if (res.breakStartTime) setBreakStartTime(res.breakStartTime);
-        if (res.breakEndTime) setBreakEndTime(res.breakEndTime);
-        if (res.overtimeCalculationMode) setOtCalculationMode(res.overtimeCalculationMode);
-        if (res.overtimeThresholdHours !== undefined) setOtThresholdHours(String(res.overtimeThresholdHours));
-        if (res.overtimeMinMinutes !== undefined) setOtMinMinutes(String(res.overtimeMinMinutes));
-        if (res.overtimeRatePerHour !== undefined) setOtRatePerHour(String(res.overtimeRatePerHour));
-      }
+      applyScheduleSettings(res);
     } catch (e: any) {
       console.warn("Error fetching schedule settings:", e?.message);
     }
-  }, []);
+  }, [applyScheduleSettings]);
 
   const handleSaveSchedule = async () => {
     try {
       setSavingSchedule(true);
-      await api("POST", "/hr/attendance/settings", {
+      const parsedLat = officeLatitude.trim() !== "" ? Number(officeLatitude.trim()) : null;
+      const parsedLng = officeLongitude.trim() !== "" ? Number(officeLongitude.trim()) : null;
+      if ((parsedLat !== null && !Number.isFinite(parsedLat)) || (parsedLng !== null && !Number.isFinite(parsedLng))) {
+        toast("Koordinat Latitude / Longitude tidak valid", "danger");
+        return;
+      }
+      const fieldRoles = fieldRolesText
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+
+      const saved = await api<any>("POST", "/hr/attendance/settings", {
         workStartTime,
         workEndTime,
         lateToleranceMinutes: Number(lateTolerance) || 0,
@@ -220,8 +238,16 @@ export default function HrScreen() {
         overtimeThresholdHours: Number(otThresholdHours) || 8,
         overtimeMinMinutes: Number(otMinMinutes) || 30,
         overtimeRatePerHour: Number(otRatePerHour) || 0,
+        officeName: officeName.trim() || "Kantor Pusat",
+        officeLatitude: parsedLat,
+        officeLongitude: parsedLng,
+        officeRadiusMeters: Number(officeRadiusMeters) || 150,
+        requirePhotoOnAttendance,
+        requireGpsOnAttendance,
+        fieldRoles,
       });
-      toast("Pengaturan jam kerja & aturan lembur berhasil disimpan");
+      applyScheduleSettings(saved);
+      toast("Pengaturan jam kerja, lokasi kantor & lembur berhasil disimpan");
       setScheduleModalOpen(false);
     } catch (e: any) {
       toast(e?.message || "Gagal menyimpan pengaturan", "danger");
@@ -247,18 +273,47 @@ export default function HrScreen() {
     }
   };
 
+  const handleVerifyAttendance = async (
+    verificationStatus: "TERVERIFIKASI" | "PERLU_VERIFIKASI" | "DITOLAK",
+  ) => {
+    if (!selectedAttendance) return;
+    try {
+      setSavingAttDetail(true);
+      const updated = await api<any>("PATCH", `/hr/attendance/${selectedAttendance.id}`, {
+        verificationStatus,
+      });
+      setSelectedAttendance((prev: any) => (prev ? { ...prev, ...updated } : null));
+      toast(
+        verificationStatus === "TERVERIFIKASI"
+          ? "Presensi berhasil diverifikasi valid"
+          : verificationStatus === "DITOLAK"
+          ? "Presensi ditandai Ditolak"
+          : "Presensi ditandai Perlu Verifikasi",
+        "success",
+      );
+      fetchAttendanceList();
+    } catch (e: any) {
+      toast(e?.message || "Gagal memperbarui status verifikasi", "danger");
+    } finally {
+      setSavingAttDetail(false);
+    }
+  };
+
   // ── Effects ──
   React.useEffect(() => {
     let active = true;
-    api<any>("GET", "/hr/attendance/today")
-      .then((res) => {
-        if (active) setTodayAtt(res || null);
-      })
-      .catch((e: any) => console.warn(e?.message));
+    Promise.all([
+      api<any>("GET", "/hr/attendance/today").catch(() => null),
+      api<any>("GET", "/hr/attendance/settings").catch(() => null),
+    ]).then(([todayRes, schedRes]) => {
+      if (!active) return;
+      setTodayAtt(todayRes || null);
+      if (schedRes) applyScheduleSettings(schedRes);
+    });
     return () => {
       active = false;
     };
-  }, []);
+  }, [applyScheduleSettings]);
 
   React.useEffect(() => {
     let active = true;
@@ -320,29 +375,58 @@ export default function HrScreen() {
   }, [activeTab, selectedMonth, filterDate, selectedUserFilter, payrollPeriod]);
 
   // ── Actions ──
-  const handleCheckIn = async () => {
+  const uploadAttendancePhoto = async (photo: AttendanceSubmitPayload["photo"]): Promise<number | undefined> => {
+    if (!photo) return undefined;
+    const payload = photo.blob
+      ? photo.blob
+      : { uri: photo.uri, name: photo.name, type: photo.mimeType || "image/jpeg", size: photo.size };
+    const fileId = await uploadFile(payload, "foto", "absensi", { refType: "attendance" });
+    return fileId ?? undefined;
+  };
+
+  const handleCheckIn = async (payload: AttendanceSubmitPayload): Promise<boolean> => {
     try {
       setSubmittingAtt(true);
-      await api("POST", "/hr/attendance/check-in", { notes: checkInNote });
-      toast("Berhasil melakukan check-in hari ini!", "success");
+      const photoFileId = await uploadAttendancePhoto(payload.photo);
+      await api("POST", "/hr/attendance/check-in", {
+        notes: payload.notes,
+        address: payload.address || undefined,
+        photoFileId,
+        latitude: payload.gps?.latitude,
+        longitude: payload.gps?.longitude,
+        accuracy: payload.gps?.accuracy ?? undefined,
+      });
+      toast("Berhasil melakukan check-in dengan foto & GPS!", "success");
       setCheckInNote("");
       fetchToday();
+      return true;
     } catch (e: any) {
       toast(e?.message || "Gagal check-in", "danger");
+      return false;
     } finally {
       setSubmittingAtt(false);
     }
   };
 
-  const handleCheckOut = async () => {
+  const handleCheckOut = async (payload: AttendanceSubmitPayload): Promise<boolean> => {
     try {
       setSubmittingAtt(true);
-      await api("POST", "/hr/attendance/check-out", { notes: checkOutNote });
-      toast("Berhasil melakukan check-out. Sampai jumpa besok!", "success");
+      const photoFileId = await uploadAttendancePhoto(payload.photo);
+      await api("POST", "/hr/attendance/check-out", {
+        notes: payload.notes,
+        address: payload.address || undefined,
+        photoFileId,
+        latitude: payload.gps?.latitude,
+        longitude: payload.gps?.longitude,
+        accuracy: payload.gps?.accuracy ?? undefined,
+      });
+      toast("Berhasil melakukan check-out dengan foto & GPS. Sampai jumpa besok!", "success");
       setCheckOutNote("");
       fetchToday();
+      return true;
     } catch (e: any) {
       toast(e?.message || "Gagal check-out", "danger");
+      return false;
     } finally {
       setSubmittingAtt(false);
     }
@@ -375,7 +459,11 @@ export default function HrScreen() {
     try {
       setLoadingSlips(true);
       const res = await api<any>("POST", "/hr/payroll/generate", { period: payrollPeriod });
-      toast(`Slip gaji periode ${payrollPeriod} berhasil di-generate (${res?.generated || 0} staf)`, "success");
+      const notes = [
+        res?.skippedNoSalary ? `${res.skippedNoSalary} karyawan belum diisi gajinya` : "",
+        res?.skippedPaid ? `${res.skippedPaid} slip sudah dibayar (tidak diubah)` : "",
+      ].filter(Boolean);
+      toast(`Gaji ${res?.generated || 0} karyawan dihitung${notes.length ? ` · ${notes.join(" · ")}` : ""}`, "success");
       fetchSlips();
     } catch (e: any) {
       toast(e?.message || "Gagal men-generate slip gaji", "danger");
@@ -384,43 +472,25 @@ export default function HrScreen() {
     }
   };
 
-  const handlePaySlip = async (slipId: string | number) => {
-    try {
-      await api("POST", `/hr/payroll/slips/${slipId}/pay`, {});
-      toast("Slip gaji berhasil ditandai telah dibayarkan!", "success");
-      if (selectedSlip && selectedSlip.id === slipId) {
-        setSelectedSlip({ ...selectedSlip, status: "PAID", paidAt: new Date().toISOString() });
-      }
-      if (activeTab === "payroll") fetchSlips();
-      if (activeTab === "payroll-history") fetchHistorySlips();
-    } catch (e: any) {
-      toast(e?.message || "Gagal memperbarui status slip", "danger");
-    }
+  // Bayar: pilih akun kas / bank dulu di dialog
+  const handlePaySlip = (slipId: string | number) => {
+    const slip = [selectedSlip, ...slips, ...historySlips].find((x: any) => x && String(x.id) === String(slipId));
+    setPayTarget({ mode: "one", id: slipId, name: slip?.user?.name || "karyawan", amount: Number(slip?.netSalary || 0) });
   };
 
-  const handleSaveConfig = async () => {
-    if (!editConfigTarget) return;
-    try {
-      await api("POST", "/hr/payroll/configs", {
-        userId: editConfigTarget.userId,
-        basicSalary: Number(String(editBasicSalary).replace(/\D/g, "")) || 0,
-        allowance: Number(String(editAllowance).replace(/\D/g, "")) || 0,
-        ptkp: editPtkp,
-        hasNpwp: editHasNpwpLabel.startsWith("Punya"),
-        pph21Rate: editCustomRate ? Number(editCustomRate) : null,
-      });
-      toast("Konfigurasi gaji karyawan berhasil disimpan", "success");
-      setEditConfigModalOpen(false);
-      fetchConfigs();
-    } catch (e: any) {
-      toast(e?.message || "Gagal menyimpan konfigurasi", "danger");
-    }
+  const refreshPayroll = () => {
+    if (activeTab === "payroll") fetchSlips();
+    if (activeTab === "payroll-history") fetchHistorySlips();
   };
 
   // ── Computations ──
   const filteredAttendance = React.useMemo(() => {
     return attendanceList.filter((row) => {
-      if (statusFilter !== "Semua" && row.status !== statusFilter) {
+      if (statusFilter === "PERLU_VERIFIKASI") {
+        if (row.verificationStatus !== "PERLU_VERIFIKASI") return false;
+      } else if (statusFilter === "BELUM_PULANG") {
+        if (!(row.status === "HADIR" && row.checkIn && !row.checkOut)) return false;
+      } else if (statusFilter !== "Semua" && row.status !== statusFilter) {
         return false;
       }
       if (searchAttQuery.trim()) {
@@ -509,16 +579,23 @@ export default function HrScreen() {
   }, [selectedUserFilter, userOptions]);
 
   return (
-    <ScrollView className="flex-1 bg-background" contentContainerStyle={{ padding: 16, paddingBottom: 64 }}>
+    <ScrollView
+      className="flex-1 bg-background"
+      contentContainerStyle={{
+        paddingHorizontal: isMobile ? 4 : 16,
+        paddingTop: isMobile ? 8 : 16,
+        paddingBottom: 88,
+      }}
+    >
       <View className="gap-5 w-full">
-        {/* Header Selaras PageHeader TASKA */}
+        {/* Header Selaras PageHeader AKUNTRA */}
         <PageHeader
           title="HR: Absensi & Payroll"
           subtitle="Presensi Kehadiran Harian, Rekap Tim, Payroll Gaji, PPh 21 TER, dan BPJS Karyawan"
           showRefresh={false}
           action={
             activeTab === "team-attendance" ? (
-              <View className="flex-row items-center gap-2">
+              <>
                 {isSuperAdminOrBos && (
                   <Button
                     size="sm"
@@ -527,28 +604,44 @@ export default function HrScreen() {
                       fetchScheduleSettings();
                       setScheduleModalOpen(true);
                     }}
-                    className="gap-1.5 h-9 px-3"
+                    className="gap-1.5 h-8 px-2.5 sm:h-9 sm:px-3"
                   >
                     <Settings size={14} color={colors.text} />
-                    <Text className="text-xs font-semibold text-foreground">Atur Jam Kerja & Lembur</Text>
+                    <Text className="text-xs font-semibold text-foreground">
+                      {isMobile ? "Atur Jam Kerja" : "Atur Jam Kerja & Lembur"}
+                    </Text>
                   </Button>
                 )}
                 {isFinanceOrAdmin && (
-                  <Button size="sm" onPress={() => setManualModalOpen(true)} className="gap-1.5 h-9 px-3">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onPress={() => setWaModalOpen(true)}
+                    className="gap-1.5 h-8 px-2.5 sm:h-9 sm:px-3"
+                  >
+                    <MessageSquare size={14} color="#22c55e" />
+                    <Text className="text-xs font-semibold text-foreground">Notifikasi WA</Text>
+                  </Button>
+                )}
+                {isFinanceOrAdmin && (
+                  <Button
+                    size="sm"
+                    onPress={() => setManualModalOpen(true)}
+                    className="gap-1.5 h-8 px-2.5 sm:h-9 sm:px-3"
+                  >
                     <Plus size={14} color="#FFFFFF" />
                     <Text className="text-xs font-semibold text-white" style={{ color: "#FFFFFF" }}>
                       Catat Presensi
                     </Text>
                   </Button>
                 )}
-              </View>
+              </>
             ) : null
           }
         />
 
         {/* Tab Switcher - Identik dengan Buku Besar & COA */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="w-full">
-          <View className="bg-panel border-border/80 flex-row items-center rounded-2xl border p-1.5 gap-1.5">
+        <View className="bg-panel border-border/80 flex-row flex-wrap items-center rounded-2xl border p-1.5 gap-1.5 w-full">
             {[
               { id: "my-attendance", label: "Absensi Saya", icon: UserCheck, count: null },
               {
@@ -573,8 +666,8 @@ export default function HrScreen() {
               },
               {
                 id: "config",
-                label: "Setting Gaji",
-                icon: Settings,
+                label: "Data Karyawan",
+                icon: Users,
                 count: configs.length,
                 hide: !isFinanceOrAdmin,
               },
@@ -587,7 +680,7 @@ export default function HrScreen() {
                   <Pressable
                     key={t.id}
                     onPress={() => setActiveTab(t.id as TabType)}
-                    className={`flex-row items-center gap-2 px-4 py-2 rounded-xl transition-all ${
+                    className={`flex-row items-center gap-1.5 px-3 py-2 sm:px-4 rounded-xl transition-all ${
                       active ? "bg-primary shadow-sm" : "hover:bg-card/60"
                     }`}
                   >
@@ -617,13 +710,13 @@ export default function HrScreen() {
                   </Pressable>
                 );
               })}
-          </View>
-        </ScrollView>
+        </View>
 
         {/* ──────────────── TAB 1: ABSENSI SAYA ──────────────── */}
         {activeTab === "my-attendance" && (
           <MyAttendanceTab
             todayAtt={todayAtt}
+            attSettings={attSettings}
             loadingToday={loadingToday}
             submittingAtt={submittingAtt}
             checkInNote={checkInNote}
@@ -673,6 +766,10 @@ export default function HrScreen() {
             slips={slips}
             setSelectedSlip={setSelectedSlip}
             handlePaySlip={handlePaySlip}
+            onPayAll={() => {
+              const drafts = slips.filter((x: any) => x.status !== "PAID");
+              setPayTarget({ mode: "all", period: payrollPeriod, count: drafts.length, amount: drafts.reduce((a: number, x: any) => a + Number(x.netSalary || 0), 0) });
+            }}
           />
         )}
 
@@ -698,22 +795,7 @@ export default function HrScreen() {
         )}
 
         {/* ──────────────── TAB 5: CONFIG GAJI KARYAWAN ──────────────── */}
-        {activeTab === "config" && isFinanceOrAdmin && (
-          <PayrollConfigTab
-            loadingConfigs={loadingConfigs}
-            configs={configs}
-            fetchConfigs={fetchConfigs}
-            onEditConfig={(c) => {
-              setEditConfigTarget(c);
-              setEditBasicSalary(c.basicSalary ? formatThousands(c.basicSalary) : "");
-              setEditAllowance(c.allowance ? formatThousands(c.allowance) : "");
-              setEditPtkp(c.ptkp || "TK/0");
-              setEditHasNpwpLabel(c.hasNpwp ? "Punya NPWP" : "Tidak Ada (+20% Tarif)");
-              setEditCustomRate(c.pph21Rate ? String(c.pph21Rate) : "");
-              setEditConfigModalOpen(true);
-            }}
-          />
-        )}
+        {activeTab === "config" && isFinanceOrAdmin && <EmployeeMasterTab />}
       </View>
 
       {/* ──────────────── DIALOGS ──────────────── */}
@@ -722,23 +804,16 @@ export default function HrScreen() {
         setSelectedSlip={setSelectedSlip}
         isFinanceOrAdmin={isFinanceOrAdmin}
         handlePaySlip={handlePaySlip}
+        onChanged={refreshPayroll}
       />
 
-      <EditSalaryConfigDialog
-        open={editConfigModalOpen}
-        onOpenChange={setEditConfigModalOpen}
-        target={editConfigTarget}
-        basicSalary={editBasicSalary}
-        setBasicSalary={setEditBasicSalary}
-        allowance={editAllowance}
-        setAllowance={setEditAllowance}
-        ptkp={editPtkp}
-        setPtkp={setEditPtkp}
-        hasNpwpLabel={editHasNpwpLabel}
-        setHasNpwpLabel={setEditHasNpwpLabel}
-        customRate={editCustomRate}
-        setCustomRate={setEditCustomRate}
-        onSave={handleSaveConfig}
+      <PayrollPayDialog
+        target={payTarget}
+        onClose={() => setPayTarget(null)}
+        onPaid={(slip) => {
+          if (slip && selectedSlip && String(selectedSlip.id) === String(slip.id)) setSelectedSlip(slip);
+          refreshPayroll();
+        }}
       />
 
       <ManualAttendanceDialog
@@ -767,6 +842,7 @@ export default function HrScreen() {
         editAttOtHours={editAttOtHours}
         setEditAttOtHours={setEditAttOtHours}
         handleUpdateAttendanceRecord={handleUpdateAttendanceRecord}
+        handleVerifyAttendance={handleVerifyAttendance}
         savingAttDetail={savingAttDetail}
       />
 
@@ -789,9 +865,26 @@ export default function HrScreen() {
         setOtThresholdHours={setOtThresholdHours}
         otMinMinutes={otMinMinutes}
         setOtMinMinutes={setOtMinMinutes}
+        officeName={officeName}
+        setOfficeName={setOfficeName}
+        officeLatitude={officeLatitude}
+        setOfficeLatitude={setOfficeLatitude}
+        officeLongitude={officeLongitude}
+        setOfficeLongitude={setOfficeLongitude}
+        officeRadiusMeters={officeRadiusMeters}
+        setOfficeRadiusMeters={setOfficeRadiusMeters}
+        requirePhotoOnAttendance={requirePhotoOnAttendance}
+        setRequirePhotoOnAttendance={setRequirePhotoOnAttendance}
+        requireGpsOnAttendance={requireGpsOnAttendance}
+        setRequireGpsOnAttendance={setRequireGpsOnAttendance}
+        fieldRolesText={fieldRolesText}
+        setFieldRolesText={setFieldRolesText}
         savingSchedule={savingSchedule}
         onSave={handleSaveSchedule}
       />
+      {isFinanceOrAdmin ? (
+        <WhatsappDialog open={waModalOpen} onOpenChange={setWaModalOpen} initialTab="attendance" />
+      ) : null}
     </ScrollView>
   );
 }

@@ -1,4 +1,4 @@
-// Taska — Mini ERP Operasional · Skema fase 1 (PRD)
+// Akuntra — Mini ERP Operasional · Skema fase 1 (PRD)
 // Dokumen: apps/api/prisma/schema.prisma
 
 generator client {
@@ -24,6 +24,8 @@ enum Role {
   GUDANG
   SE
   HR
+  AUDITOR
+  LEGAL
 }
 
 enum ActiveStatus {
@@ -127,7 +129,39 @@ enum ProjectStatus {
 
 enum PaymentStatus {
   BELUM_LUNAS
+  LUNAS_SEBAGIAN
   LUNAS
+}
+
+/// Uang jalan / kasbon operasional karyawan (survey, pengiriman barang, dll.)
+enum CashAdvanceStatus {
+  DIAJUKAN
+  DISETUJUI
+  DITOLAK
+  DICAIRKAN
+  DILAPORKAN
+  SELESAI
+  DIBATALKAN
+}
+
+/// Hasil pemeriksaan Finance per nota petty cash saat verifikasi laporan.
+/// REVISI = dikembalikan ke karyawan untuk diperbaiki (nominal / keterangan / nota), lalu dilaporkan ulang.
+enum CashAdvanceItemStatus {
+  DIAJUKAN
+  SAH
+  DITOLAK
+  REVISI
+}
+
+enum CashAdvancePurpose {
+  SURVEY
+  PENGIRIMAN
+  PROJECT
+  LAINNYA
+  /// Finance mengisi saldo petty cash karyawan langsung (tanpa pengajuan)
+  ISI_SALDO
+  /// Sisa saldo petty cash dikembalikan karyawan ke kas
+  TARIK_SALDO
 }
 
 enum TaskStatus {
@@ -206,6 +240,7 @@ enum MovementCategory {
   BARANG_TERPAKAI
   PENGGANTIAN
   PENYESUAIAN_OPNAME
+  SALDO_AWAL
   LAINNYA
 }
 
@@ -264,6 +299,40 @@ enum DamageStatus {
   SELESAI
 }
 
+// ─── Enum pembelian (dulu teks bebas) ───
+enum ProcurementSource {
+  SUPPLIER
+  RETAIL
+  GUDANG
+}
+
+enum PurchasePaymentMethod {
+  KAS
+  UTANG
+}
+
+enum PrPaymentStatus {
+  BELUM_DIBAYAR
+  DIBAYAR
+}
+
+enum PpnMode {
+  none
+  exclude
+  include
+}
+
+enum PoManualStatus {
+  LUNAS
+  SAMPAI_BELUM_LUNAS
+}
+
+enum DamageCategory {
+  KERUSAKAN
+  RETUR_PENJUALAN
+  RETUR_PEMBELIAN
+}
+
 enum IssueType {
   RUSAK
   SALAH_BARANG
@@ -304,9 +373,12 @@ model User {
   passwordHash String
   name         String
   phone        String?
-  position     String?
-  department   String?
-  role         Role
+  position        String?
+  department      String?
+  bankName        String?
+  bankAccountNo   String?
+  bankAccountName String?
+  role            String       @default("SALES") @db.VarChar(64)
   status       ActiveStatus @default(AKTIF)
   warehouseId  Int?
   warehouse    Warehouse?   @relation(fields: [warehouseId], references: [id])
@@ -314,40 +386,79 @@ model User {
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
 
-  refreshTokens  RefreshToken[]
-  files          File[]              @relation("FileUploader")
-  auditLogs      AuditLog[]
-  notifications  Notification[]
-  ownedLeads     Lead[]              @relation("LeadOwner")
-  followUps      FollowUp[]
-  surveysReq     Survey[]            @relation("SurveyRequester")
-  surveysApprove Survey[]            @relation("SurveyApprover")
-  surveyMembers  SurveyMember[]
-  quotations     Quotation[]         @relation("QuotationOwner")
-  quoteVersions  QuotationVersion[]
-  projects       Project[]           @relation("ProjectPic")
-  projectMembers ProjectMember[]
-  tasks          Task[]              @relation("TaskAssignee")
-  expenses       Expense[]           @relation("ExpenseReporter")
-  pocReports     PocReport[]         @relation("PocOwner")
-  pocMembers     PocMember[]
-  visitReports   VisitReport[]       @relation("VisitOwner")
-  visitMembers   VisitMember[]
-  calendarCreated   CalendarEvent[]    @relation("CalendarCreator")
-  calendarAssigned  CalendarEvent[]    @relation("CalendarAssignee")
-  calendarAttendees CalendarAttendee[]
-  createdDN      DeliveryNote[]      @relation("DNCreator")
-  movements      StockMovement[]
-  serialHist     SerialUnitHistory[]
-  opnames        StockOpname[]
-  receivings     Receiving[]
-  purchases      PurchaseRequest[]   @relation("PRRequester")
-  supplierPOs    SupplierPO[]        @relation("POCreator")
-  approvalsReq   Approval[]        @relation("ApprovalRequester")
-  damageReports  DamageReport[]
-  issueReports   IssueReport[]
-  auditAsActor   AuditLog[]          @relation("AuditActor")
-  settings       SystemSetting[]
+  refreshTokens         RefreshToken[]
+  files                 File[]                  @relation("FileUploader")
+  driveFoldersCreated   DriveFolder[]           @relation("DriveFolderCreator")
+  driveFilesUploaded    DriveFile[]             @relation("DriveFileUploader")
+  notifications         Notification[]
+  ownedLeads            Lead[]                  @relation("LeadOwner")
+  followUps             FollowUp[]
+  surveysReq            Survey[]                @relation("SurveyRequester")
+  surveysApprove        Survey[]                @relation("SurveyApprover")
+  surveyMembers         SurveyMember[]
+  quotations            Quotation[]             @relation("QuotationOwner")
+  quoteVersions         QuotationVersion[]
+  projects              Project[]               @relation("ProjectPic")
+  projectMembers        ProjectMember[]
+  tasks                 Task[]                  @relation("TaskAssignee")
+  expenses              Expense[]               @relation("ExpenseReporter")
+  pocReports            PocReport[]             @relation("PocOwner")
+  pocMembers            PocMember[]
+  visitReports          VisitReport[]           @relation("VisitOwner")
+  visitMembers          VisitMember[]
+  maintenanceReports    MaintenanceReport[]     @relation("MaintenanceOwner")
+  maintenanceCreated    MaintenanceReport[]     @relation("MaintenanceCreator")
+  maintenanceMembers    MaintenanceMember[]
+  maintenanceActions    MaintenanceActionItem[] @relation("MaintenanceActionAssignee")
+  calendarCreated       CalendarEvent[]         @relation("CalendarCreator")
+  calendarAssigned      CalendarEvent[]         @relation("CalendarAssignee")
+  calendarAttendees     CalendarAttendee[]
+  createdDN             DeliveryNote[]          @relation("DNCreator")
+  movements             StockMovement[]
+  serialHist            SerialUnitHistory[]
+  opnames               StockOpname[]
+  receivings            Receiving[]
+  purchases             PurchaseRequest[]       @relation("PRRequester")
+  supplierPOs           SupplierPO[]            @relation("POCreator")
+  approvalsReq          Approval[]              @relation("ApprovalRequester")
+  damageReports         DamageReport[]
+  issueReports          IssueReport[]
+  auditAsActor          AuditLog[]              @relation("AuditActor")
+  settings              SystemSetting[]
+  attendances           Attendance[]            @relation("AttendanceUser")
+  payrollSlips          PayrollSlip[]           @relation("PayrollSlipUser")
+  salaryConfig          SalaryConfig?           @relation("SalaryConfigUser")
+  employeeProfile       EmployeeProfile?        @relation("EmployeeProfileUser")
+  paymentsCreated       Payment[]               @relation("PaymentCreator")
+  approvalDecisions     ApprovalStep[]          @relation("ApprovalStepDecider")
+  expensesPaid          Expense[]               @relation("ExpensePayer")
+  deliveryNotesReceived DeliveryNote[]          @relation("DNReceiver")
+  deliveryNotesSent     DeliveryNote[]          @relation("DNSender")
+  deliveryNotesIssued   DeliveryNote[]          @relation("DNWarehouseStaff")
+  deliveryNotesToPm     DeliveryNote[]          @relation("DNRecipient")
+  pocCreated            PocReport[]             @relation("PocCreator")
+  visitsCreated         VisitReport[]           @relation("VisitCreator")
+  visitActions          VisitActionItem[]       @relation("VisitActionAssignee")
+  pocChecklists         PocChecklist[]          @relation("PocChecklistAssignee")
+  cashAdvancesHeld      CashAdvance[]           @relation("CashAdvanceEmployee")
+  cashAdvancesRequested CashAdvance[]           @relation("CashAdvanceRequester")
+  cashAdvancesApproved  CashAdvance[]           @relation("CashAdvanceApprover")
+  cashAdvancesDisbursed CashAdvance[]           @relation("CashAdvanceDisburser")
+  cashAdvancesSettled   CashAdvance[]           @relation("CashAdvanceSettler")
+  assignedAssets        FaAsset[]               @relation("FaAssetAssignedUser")
+  assetAssignments      FaAssetAssignment[]     @relation("FaAssignmentUser")
+  maintPlansPic          MaintPlan[]             @relation("MaintPlanPic")
+  maintSchedulesAssigned MaintSchedule[]         @relation("MaintScheduleAssigned")
+  maintRequestsReported  MaintRequest[]          @relation("MaintRequestReporter")
+  maintRequestsInspected MaintRequest[]          @relation("MaintRequestInspector")
+  maintWorkOrdersAssigned MaintWorkOrder[]        @relation("MaintWOAssigned")
+  maintWorkOrdersVerified MaintWorkOrder[]        @relation("MaintWOVerifier")
+  maintWorkOrdersClosed  MaintWorkOrder[]        @relation("MaintWOCloser")
+  maintLaborItems        MaintLabor[]            @relation("MaintLaborTechnician")
+  maintApprovals         MaintApproval[]         @relation("MaintApprovalUser")
+  maintNotifications     MaintNotification[]     @relation("MaintNotificationRecipient")
+  aiChatSessions         AiChatSession[]
+  pushTokens             UserPushToken[]
 
   @@index([role, status])
   @@index([warehouseId])
@@ -380,9 +491,79 @@ model File {
   uploader     User?    @relation("FileUploader", fields: [uploadedById], references: [id])
   createdAt    DateTime @default(now())
 
-  docPhotos DocumentationPhoto[]
+  // ── File Management (PRD) ──
+  fileCode         String?   @unique @db.VarChar(40)
+  displayName      String?   @db.VarChar(255)
+  extension        String?   @db.VarChar(20)
+  checksumSha256   String?   @db.VarChar(64)
+  status           String    @default("AVAILABLE") @db.VarChar(24)
+  visibility       String    @default("COMPANY") @db.VarChar(24)
+  categoryId       Int?
+  category         FileCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  description      String?   @db.Text
+  currentVersionId Int?
+  idempotencyKey   String?   @db.VarChar(100)
+  deletedAt        DateTime?
+  updatedAt        DateTime  @default(now()) @updatedAt
+
+  versions     FileVersion[]
+  locations    FileStorageLocation[]
+  relations    FileRelation[]
+  folderLinks  FileFolderRelation[]
+  tagLinks     FileTagRelation[]
+  permissions  FilePermission[]
+  shares       FileShare[]
+
+  docPhotos                        DocumentationPhoto[]
+  purchaseRequest_evidenceFile     PurchaseRequest[]    @relation("PurchaseRequest_evidenceFileId")
+  purchaseRequest_doFile           PurchaseRequest[]    @relation("PurchaseRequest_doFileId")
+  purchaseRequest_paymentProofFile PurchaseRequest[]    @relation("PurchaseRequest_paymentProofFileId")
+  supplierPO_file                  SupplierPO[]         @relation("SupplierPO_fileId")
+  supplierPO_doFile                SupplierPO[]         @relation("SupplierPO_doFileId")
+  supplierPO_soFile                SupplierPO[]         @relation("SupplierPO_soFileId")
+  receiving_receiptFile            Receiving[]          @relation("Receiving_receiptFileId")
+  receiving_photoFile              Receiving[]          @relation("Receiving_photoFileId")
+  invoiceIn_file                   InvoiceIn[]          @relation("InvoiceIn_fileId")
+  invoiceIn_transferFile           InvoiceIn[]          @relation("InvoiceIn_transferFileId")
+  invoiceIn_taxInvoiceFile         InvoiceIn[]          @relation("InvoiceIn_taxInvoiceFileId")
+  invoiceOut_file                  InvoiceOut[]         @relation("InvoiceOut_fileId")
+  invoiceOut_paidFile              InvoiceOut[]         @relation("InvoiceOut_paidFileId")
+  invoiceOut_latestFile            InvoiceOut[]         @relation("InvoiceOut_latestFileId")
+  payment_file                     Payment[]            @relation("Payment_fileId")
+  clientPO_file                    ClientPO[]           @relation("ClientPO_fileId")
+  clientPO_soFile                  ClientPO[]           @relation("ClientPO_soFileId")
+  clientPO_paymentProofFile        ClientPO[]           @relation("ClientPO_paymentProofFileId")
+  expense_receiptFile              Expense[]            @relation("Expense_receiptFileId")
+  expense_paidFile                 Expense[]            @relation("Expense_paidFileId")
+  project_prdFile                  Project[]            @relation("Project_prdFileId")
+  project_bahpFile                 Project[]            @relation("Project_bahpFileId")
+  project_bastFile                 Project[]            @relation("Project_bastFileId")
+  project_doFile                   Project[]            @relation("Project_doFileId")
+  project_boqFile                  Project[]            @relation("Project_boqFileId")
+  task_bahpFile                    Task[]               @relation("Task_bahpFileId")
+  task_bastFile                    Task[]               @relation("Task_bastFileId")
+  task_doFile                      Task[]               @relation("Task_doFileId")
+  quotation_latestFile             Quotation[]          @relation("Quotation_latestFileId")
+  quotationVersion_file            QuotationVersion[]   @relation("QuotationVersion_fileId")
+  issueReport_file                 IssueReport[]        @relation("IssueReport_fileId")
+  damageReport_file                DamageReport[]       @relation("DamageReport_fileId")
+  deliveryNote_scanFile            DeliveryNote[]       @relation("DeliveryNote_scanFileId")
+  deliveryNote_reportFile          DeliveryNote[]       @relation("DeliveryNote_reportFileId")
+  pocReport_logoFile               PocReport[]          @relation("PocReport_logoFileId")
+  pocReport_documentFile           PocReport[]          @relation("PocReport_documentFileId")
+  visitReport_logoFile             VisitReport[]        @relation("VisitReport_logoFileId")
+  visitReport_documentFile         VisitReport[]        @relation("VisitReport_documentFileId")
+  maintenanceReport_logoFile       MaintenanceReport[]  @relation("MaintenanceReport_logoFileId")
+  maintenanceReport_documentFile   MaintenanceReport[]  @relation("MaintenanceReport_documentFileId")
+  cashAdvance_disburseFile         CashAdvance[]        @relation("CashAdvance_disburseFileId")
+  cashAdvance_returnFile           CashAdvance[]        @relation("CashAdvance_returnFileId")
 
   @@index([refType, refId])
+  @@index([status])
+  @@index([categoryId])
+  @@index([createdAt])
+  @@index([deletedAt])
+  @@unique([uploadedById, idempotencyKey])
 }
 
 /// Foto dokumentasi berfoto (survey, instalasi/project, surat jalan) + caption.
@@ -409,8 +590,6 @@ model AuditLog {
   entityId   String
   detail     String?  @db.Text
   createdAt  DateTime @default(now())
-  user       User?    @relation(fields: [userId], references: [id])
-  userId     Int?
 
   @@index([entityType, entityId])
   @@index([actorId])
@@ -421,7 +600,7 @@ model Notification {
   id         Int       @id @default(autoincrement())
   userId     Int?
   user       User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  targetRole Role?
+  targetRole String?   @db.VarChar(64)
   kind       NotifKind @default(LAINNYA)
   text       String
   href       String
@@ -431,6 +610,20 @@ model Notification {
   @@index([userId, read])
   @@index([targetRole, read])
   @@index([createdAt])
+}
+
+model UserPushToken {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token      String   @unique @db.VarChar(255)
+  platform   String   @default("android") @db.VarChar(32)
+  deviceName String?  @db.VarChar(120)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([userId])
+  @@map("user_push_tokens")
 }
 
 model DocumentNumber {
@@ -475,9 +668,10 @@ model ApprovalStep {
   id           Int            @id @default(autoincrement())
   approvalId   Int
   approval     Approval       @relation(fields: [approvalId], references: [id], onDelete: Cascade)
-  approverRole Role
+  approverRole String         @db.VarChar(64)
   status       ApprovalStatus @default(MENUNGGU)
   decidedById  Int?
+  decidedBy    User?          @relation("ApprovalStepDecider", fields: [decidedById], references: [id], onDelete: SetNull)
   decidedAt    DateTime?
   reason       String?
 
@@ -487,8 +681,14 @@ model ApprovalStep {
 
 // ─────────────────────────────── Master data ───────────────────────────────
 
+enum CustomerType {
+  PERUSAHAAN
+  PERORANGAN
+}
+
 model Customer {
   id        Int          @id @default(autoincrement())
+  type      CustomerType @default(PERUSAHAAN)
   name      String
   company   String?
   pic       String
@@ -501,21 +701,43 @@ model Customer {
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
 
-  leads      Lead[]
-  projects   Project[]
-  quotations Quotation[]
-  clientPOs  ClientPO[]
-  invoices   InvoiceOut[]
-  pocReports PocReport[]
-  visitReports VisitReport[]
+  contacts           CustomerContact[]
+  leads              Lead[]
+  projects           Project[]
+  quotations         Quotation[]
+  clientPOs          ClientPO[]
+  invoices           InvoiceOut[]
+  pocReports         PocReport[]
+  visitReports       VisitReport[]
+  maintenanceReports MaintenanceReport[]
+  calendarEvents     CalendarEvent[]     @relation("CalendarCustomer")
 
   @@index([name])
   @@index([status])
+  @@index([type])
+}
+
+model CustomerContact {
+  id         Int          @id @default(autoincrement())
+  customerId Int
+  customer   Customer     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  name       String
+  position   String?
+  phone      String?
+  email      String?
+  notes      String?
+  isPrimary  Boolean      @default(false)
+  status     ActiveStatus @default(AKTIF)
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  @@index([customerId])
+  @@index([name])
 }
 
 model Supplier {
   id           Int          @id @default(autoincrement())
-  name         String
+  name         String       @unique
   pic          String?
   email        String?
   phone        String?
@@ -532,8 +754,7 @@ model Supplier {
   supplierPOs      SupplierPO[]
   clientPOs        ClientPO[]
   invoiceIns       InvoiceIn[]
-
-  @@index([name])
+  calendarEvents   CalendarEvent[]   @relation("CalendarSupplier")
 }
 
 model SupplierItemTag {
@@ -541,7 +762,7 @@ model SupplierItemTag {
   supplierId Int
   supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
   itemName   String
-  price      Decimal? @db.Decimal(18, 2)
+  price      Decimal? @db.Decimal(18, 4)
   createdAt  DateTime @default(now())
 
   @@index([supplierId])
@@ -571,22 +792,24 @@ model Product {
   hasSerial      Boolean          @default(false)
   minStock       Int              @default(0)
   warrantyMonths Int?
-  purchasePrice  Decimal          @default(0) @db.Decimal(18, 2)
+  purchasePrice  Decimal          @default(0) @db.Decimal(18, 4)
+  avgCost        Decimal          @default(0) @db.Decimal(18, 4)
   status         ActiveStatus     @default(AKTIF)
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 
-  balances       StockBalance[]
-  movements      StockMovement[]
-  serials        SerialUnit[]
-  reservations   StockReservation[]
-  prItems        PurchaseRequestItem[]
-  poItems        SupplierPOItem[]
-  receivingItems ReceivingItem[]
-  opnameDetails  StockOpnameDetail[]
-  requirements   ProjectRequirement[]
-  damageReports  DamageReport[]
-  issueReports   IssueReport[]
+  balances          StockBalance[]
+  movements         StockMovement[]
+  serials           SerialUnit[]
+  reservations      StockReservation[]
+  prItems           PurchaseRequestItem[]
+  poItems           SupplierPOItem[]
+  receivingItems    ReceivingItem[]
+  maintMaterials    MaintMaterial[]
+  opnameDetails     StockOpnameDetail[]
+  requirements      ProjectRequirement[]
+  damageReports     DamageReport[]
+  issueReports      IssueReport[]
   deliveryNoteItems DeliveryNoteItem[]
 
   @@index([name])
@@ -597,17 +820,21 @@ model Warehouse {
   id        Int          @id @default(autoincrement())
   name      String
   city      String?
+  pic       String?
   status    ActiveStatus @default(AKTIF)
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
 
   users         User[]
   balances      StockBalance[]
-  fromMovements StockMovement[] @relation("MoveFrom")
-  toMovements   StockMovement[] @relation("MoveTo")
+  fromMovements StockMovement[]     @relation("MoveFrom")
+  toMovements   StockMovement[]     @relation("MoveTo")
   serials       SerialUnit[]
   receivings    Receiving[]
   opnames       StockOpname[]
+  serialHistory SerialUnitHistory[] @relation("SerialHistWarehouse")
+  deliveryNotes     DeliveryNote[]
+  deliveryNoteItems DeliveryNoteItem[]
 
   @@index([name])
 }
@@ -627,17 +854,19 @@ model LostReason {
 }
 
 model VisitActivityType {
-  id      Int          @id @default(autoincrement())
-  name    String       @unique
-  status  ActiveStatus @default(AKTIF)
-  visits  VisitReport[]
+  id     Int           @id @default(autoincrement())
+  name   String        @unique
+  status ActiveStatus  @default(AKTIF)
+  visits VisitReport[]
 }
 
 model ExpenseCategory {
-  id       Int          @id @default(autoincrement())
-  name     String       @unique
-  status   ActiveStatus @default(AKTIF)
-  expenses Expense[]
+  id               Int               @id @default(autoincrement())
+  name             String            @unique
+  coaAccount       String?
+  status           ActiveStatus      @default(AKTIF)
+  expenses         Expense[]
+  cashAdvanceItems CashAdvanceItem[]
 }
 
 model CostCenter {
@@ -657,7 +886,7 @@ model Lead {
   sourceId       Int?
   source         LeadSource? @relation(fields: [sourceId], references: [id])
   clientType     ClientType  @default(END_USER)
-  need           String?
+  need           String?     @db.Text
   contactName    String?
   estimatedValue Decimal?    @db.Decimal(18, 2)
   probability    Int         @default(20)
@@ -672,11 +901,15 @@ model Lead {
   createdAt      DateTime    @default(now())
   updatedAt      DateTime    @updatedAt
 
-  followUps  FollowUp[]
-  surveys    Survey[]
-  quotations Quotation[]
-  pocReports PocReport[]
-  visitReports VisitReport[]
+  followUps          FollowUp[]
+  surveys            Survey[]
+  quotations         Quotation[]
+  projects           Project[]
+  clientPOs          ClientPO[]
+  pocReports         PocReport[]
+  visitReports       VisitReport[]
+  maintenanceReports MaintenanceReport[]
+  calendarEvents     CalendarEvent[]     @relation("CalendarLead")
 
   @@index([stage])
   @@index([owner_id])
@@ -685,28 +918,31 @@ model Lead {
 }
 
 model FollowUp {
-  id            Int            @id @default(autoincrement())
-  leadId        Int?
-  lead          Lead?          @relation(fields: [leadId], references: [id], onDelete: Cascade)
-  quotationId   Int?
-  pocReportId   Int?
-  pocReport     PocReport?     @relation(fields: [pocReportId], references: [id], onDelete: Cascade)
-  visitReportId Int?
-  visitReport   VisitReport?   @relation(fields: [visitReportId], references: [id], onDelete: Cascade)
-  date          DateTime       @db.Date
-  method        FollowUpMethod
-  notes         String
-  nextDate      DateTime?      @db.Date
-  status        FollowUpStatus @default(SELESAI)
-  createdById   Int?
-  creator       User?          @relation(fields: [createdById], references: [id])
-  createdAt     DateTime       @default(now())
-  quotation     Quotation?     @relation(fields: [quotationId], references: [id])
+  id                  Int                @id @default(autoincrement())
+  leadId              Int?
+  lead                Lead?              @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  quotationId         Int?
+  pocReportId         Int?
+  pocReport           PocReport?         @relation(fields: [pocReportId], references: [id], onDelete: Cascade)
+  visitReportId       Int?
+  visitReport         VisitReport?       @relation(fields: [visitReportId], references: [id], onDelete: Cascade)
+  maintenanceReportId Int?
+  maintenanceReport   MaintenanceReport? @relation(fields: [maintenanceReportId], references: [id], onDelete: Cascade)
+  date                DateTime           @db.Date
+  method              FollowUpMethod
+  notes               String
+  nextDate            DateTime?          @db.Date
+  status              FollowUpStatus     @default(SELESAI)
+  createdById         Int?
+  creator             User?              @relation(fields: [createdById], references: [id])
+  createdAt           DateTime           @default(now())
+  quotation           Quotation?         @relation(fields: [quotationId], references: [id])
 
   @@index([leadId])
   @@index([quotationId])
   @@index([pocReportId])
   @@index([visitReportId])
+  @@index([maintenanceReportId])
   @@index([date])
 }
 
@@ -715,8 +951,8 @@ model Survey {
   leadId         Int
   lead           Lead         @relation(fields: [leadId], references: [id])
   location       String
-  need           String?
-  notes          String?
+  need           String?      @db.Text
+  notes          String?      @db.Text
   scheduleAt     DateTime?
   status         SurveyStatus @default(DIMINTA)
   cost           Decimal      @default(0) @db.Decimal(18, 2)
@@ -729,8 +965,9 @@ model Survey {
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
-  members  SurveyMember[]
-  expenses Expense[]
+  members      SurveyMember[]
+  expenses     Expense[]
+  cashAdvances CashAdvance[]
 
   @@index([status])
   @@index([scheduleAt])
@@ -752,8 +989,8 @@ model SurveyMember {
 model Quotation {
   id             Int             @id @default(autoincrement())
   number         String          @unique
-  leadId         Int
-  lead           Lead            @relation(fields: [leadId], references: [id])
+  leadId         Int?
+  lead           Lead?           @relation(fields: [leadId], references: [id], onDelete: SetNull)
   customerId     Int?
   customer       Customer?       @relation(fields: [customerId], references: [id])
   ownerId        Int
@@ -766,11 +1003,38 @@ model Quotation {
   discount       Decimal         @default(0) @db.Decimal(18, 2)
   grandTotal     Decimal         @default(0) @db.Decimal(18, 2)
   sentAt         DateTime?
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
+
+  // Isi & template penawaran (dulu JSON di SystemSetting "quotation.meta.<id>")
+  items                Json?
+  subject              String?
+  intro                String?          @db.Text
+  // Catatan kaki. Null = pakai catatan bawaan.
+  notes                Json?
+  city                 String?
+  kopText              String?          @db.Text
+  customerAddress      String?          @db.Text
+  signerName           String?
+  signerTitle          String?
+  pph                  Decimal?         @db.Decimal(18, 2)
+  pphMode              String?
+  tipePph              String?
+  // Berkas terakhir yang dihasilkan / diunggah
+  latestFileId         Int?
+  latestFile           File?            @relation("Quotation_latestFileId", fields: [latestFileId], references: [id], onDelete: SetNull)
+  latestFileName       String?
+  // Konflik stok / auto-swap SN
+  stockConflictFlag    Boolean          @default(false)
+  stockConflictMessage String?          @db.Text
+  autoSwapLogs         Json?
+  emergencyPrId        Int?
+  emergencyPr          PurchaseRequest? @relation("QuotationEmergencyPr", fields: [emergencyPrId], references: [id], onDelete: SetNull)
+  emergencyPrNumber    String?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
 
   versions     QuotationVersion[]
   clientPOs    ClientPO[]
+  invoices     InvoiceOut[]
   followUps    FollowUp[]
   projects     Project[]
   reservations StockReservation[]
@@ -778,6 +1042,7 @@ model Quotation {
   @@index([status])
   @@index([leadId])
   @@index([ownerId])
+  @@index([customerId])
 }
 
 model QuotationVersion {
@@ -786,6 +1051,7 @@ model QuotationVersion {
   quotation   Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
   version     Int
   fileId      Int?
+  file        File?     @relation("QuotationVersion_fileId", fields: [fileId], references: [id], onDelete: SetNull)
   total       Decimal   @default(0) @db.Decimal(18, 2)
   ppn         Decimal   @default(0) @db.Decimal(18, 2)
   discount    Decimal   @default(0) @db.Decimal(18, 2)
@@ -809,18 +1075,50 @@ model ClientPO {
   supplier    Supplier?  @relation(fields: [supplierId], references: [id])
   quotationId Int?
   quotation   Quotation? @relation(fields: [quotationId], references: [id])
+  /// Prospek asal SO (juga bila prospek belum punya penawaran).
+  leadId      Int?
+  lead        Lead?      @relation(fields: [leadId], references: [id], onDelete: SetNull)
   amount      Decimal    @db.Decimal(18, 2)
   date        DateTime   @db.Date
   fileId      Int?
+  file        File?      @relation("ClientPO_fileId", fields: [fileId], references: [id], onDelete: SetNull)
   notes       String?
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
 
-  invoices InvoiceOut[]
+  // Metadata Sales Order (dulu JSON di SystemSetting "client-po:meta:<id>")
+  // Nomor SO / nomor PO dari customer; "number" tetap nomor utama dokumen.
+  soNumber           String?
+  poClientNumber     String?
+  docMode            String? // SO | PO | BOTH
+  soFileId           Int?
+  soFile             File?     @relation("ClientPO_soFileId", fields: [soFileId], references: [id], onDelete: SetNull)
+  items              Json?
+  projectId          Int?
+  project            Project?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  ppn                Decimal?  @db.Decimal(18, 2)
+  tipePpn            String?
+  ppnMode            String?
+  pph                Decimal?  @db.Decimal(18, 2)
+  tipePph            String?
+  pphMode            String?
+  // Pelunasan langsung (tanpa invoice)
+  paymentStatus      String? // PENDING | LUNAS
+  settlementType     String? // LANGSUNG | TEMPO
+  paymentProofFileId Int?
+  paymentProofFile   File?     @relation("ClientPO_paymentProofFileId", fields: [paymentProofFileId], references: [id], onDelete: SetNull)
+  coaAccount         String?
+  settledAt          DateTime?
+  goodsDispatched    Boolean   @default(false)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  invoices      InvoiceOut[]
+  deliveryNotes DeliveryNote[]
 
   @@index([customerId])
   @@index([supplierId])
   @@index([date])
+  @@index([projectId])
+  @@index([leadId])
 }
 
 model InvoiceOut {
@@ -830,10 +1128,15 @@ model InvoiceOut {
   clientPo    ClientPO?        @relation(fields: [clientPoId], references: [id])
   projectId   Int?
   project     Project?         @relation(fields: [projectId], references: [id])
-  customerId  Int
-  customer    Customer         @relation(fields: [customerId], references: [id])
+  customerId  Int?
+  customer    Customer?        @relation(fields: [customerId], references: [id], onDelete: SetNull)
   description String?
   type        InvoiceType      @default(TERMIN)
+  // Proforma invoice: penagihan awal / penawaran tagihan. TIDAK dijurnal, tidak masuk piutang,
+  // tidak bisa dibayar langsung. Diterbitkan menjadi invoice resmi lewat konversi (proformaId di invoice resmi).
+  isProforma  Boolean          @default(false)
+  proformaId  Int?             @unique
+  proforma    InvoiceOut?      @relation("ProformaConversion", fields: [proformaId], references: [id], onDelete: SetNull)
   amount      Decimal          @db.Decimal(18, 2)
   ppn         Decimal          @default(0) @db.Decimal(18, 2)
   total       Decimal          @db.Decimal(18, 2)
@@ -842,41 +1145,115 @@ model InvoiceOut {
   dueDate     DateTime         @db.Date
   status      InvoiceOutStatus @default(DRAFT)
   fileId      Int?
-  createdAt   DateTime         @default(now())
-  updatedAt   DateTime         @updatedAt
+  file        File?            @relation("InvoiceOut_fileId", fields: [fileId], references: [id], onDelete: SetNull)
 
-  payments     Payment[]
-  reservations StockReservation[]
+  // Metadata invoice (dulu JSON di SystemSetting "invoice:meta:<id>")
+  quotationId          Int?
+  quotation            Quotation?       @relation(fields: [quotationId], references: [id], onDelete: SetNull)
+  parentInvoiceId      Int?
+  parentInvoice        InvoiceOut?      @relation("InvoiceContinuation", fields: [parentInvoiceId], references: [id], onDelete: SetNull)
+  isContinuation       Boolean          @default(false)
+  discount             Decimal?         @db.Decimal(18, 2)
+  dpLabel              String?
+  dpAmount             Decimal?         @db.Decimal(18, 2)
+  dpApplied            Decimal          @default(0) @db.Decimal(18, 2)
+  retentionPercent     Decimal?         @db.Decimal(5, 2)
+  retentionAmount      Decimal?         @db.Decimal(18, 2)
+  pph                  Decimal?         @db.Decimal(18, 2)
+  pphMode              String?
+  tipePph              String?
+  tipePpn              String?
+  ppnMode              String?
+  coaAccount           String?
+  // Berkas bukti bayar. Bila ada baris Payment, berkas Payment terbaru yang dipakai.
+  paidFileId           Int?
+  paidFile             File?            @relation("InvoiceOut_paidFileId", fields: [paidFileId], references: [id], onDelete: SetNull)
+  // Tampilan dokumen (kop, penandatangan, teks)
+  subject              String?
+  intro                String?          @db.Text
+  city                 String?
+  kopText              String?          @db.Text
+  kopLogoUrl           String?          @db.LongText
+  customerAddress      String?          @db.Text
+  signerName           String?
+  signerTitle          String?
+  notesList            Json?
+  items                Json?
+  // Konflik stok / auto-swap SN
+  stockConflictFlag    Boolean          @default(false)
+  stockConflictMessage String?          @db.Text
+  autoSwapLogs         Json?
+  emergencyPrId        Int?
+  emergencyPr          PurchaseRequest? @relation("InvoiceEmergencyPr", fields: [emergencyPrId], references: [id], onDelete: SetNull)
+  emergencyPrNumber    String?
+  latestFileId         Int?
+  latestFile           File?            @relation("InvoiceOut_latestFileId", fields: [latestFileId], references: [id], onDelete: SetNull)
+  latestFileName       String?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  payments       Payment[]
+  reservations   StockReservation[]
+  continuations  InvoiceOut[]       @relation("InvoiceContinuation")
+  convertedTo    InvoiceOut?        @relation("ProformaConversion")
+  calendarEvents CalendarEvent[]    @relation("CalendarInvoice")
+  deliveryNotes  DeliveryNote[]
 
   @@index([status])
   @@index([dueDate])
+  @@index([date])
+  @@index([createdAt])
   @@index([customerId])
   @@index([projectId])
+  @@index([quotationId])
+  @@index([clientPoId])
+  @@index([isProforma])
 }
 
 model InvoiceIn {
-  id             Int             @id @default(autoincrement())
-  number         String?
-  supplierId     Int
-  supplier       Supplier        @relation(fields: [supplierId], references: [id])
-  supplierPoId   Int?
-  supplierPo     SupplierPO?     @relation(fields: [supplierPoId], references: [id])
-  amount         Decimal         @db.Decimal(18, 2)
-  ppn            Decimal         @default(0) @db.Decimal(18, 2)
-  total          Decimal         @db.Decimal(18, 2)
-  paidAmount     Decimal         @default(0) @db.Decimal(18, 2)
-  dueDate        DateTime        @db.Date
-  status         InvoiceInStatus @default(UNPAID)
-  fileId         Int?
-  transferFileId Int?
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
+  id               Int             @id @default(autoincrement())
+  number           String?
+  supplierId       Int
+  supplier         Supplier        @relation(fields: [supplierId], references: [id])
+  supplierPoId     Int?
+  supplierPo       SupplierPO?     @relation(fields: [supplierPoId], references: [id])
+  amount           Decimal         @db.Decimal(18, 2)
+  ppn              Decimal         @default(0) @db.Decimal(18, 2)
+  total            Decimal         @db.Decimal(18, 2)
+  paidAmount       Decimal         @default(0) @db.Decimal(18, 2)
+  dueDate          DateTime        @db.Date
+  status           InvoiceInStatus @default(UNPAID)
+  fileId           Int?
+  file             File?           @relation("InvoiceIn_fileId", fields: [fileId], references: [id], onDelete: SetNull)
+  transferFileId   Int?
+  transferFile     File?           @relation("InvoiceIn_transferFileId", fields: [transferFileId], references: [id], onDelete: SetNull)
+  /// Faktur pajak (e-Faktur) dari supplier — dasar mengkreditkan PPN Masukan
+  taxInvoiceFileId Int?
+  taxInvoiceFile   File?           @relation("InvoiceIn_taxInvoiceFileId", fields: [taxInvoiceFileId], references: [id], onDelete: SetNull)
+  /// Nomor seri faktur pajak (NSFP)
+  taxInvoiceNumber String?
+
+  // Metadata (dulu JSON di SystemSetting "invoice-in:meta:<id>"). Berkas tetap di fileId / transferFileId.
+  notes        String?   @db.Text
+  category     String?
+  debitAccount String?
+  date         DateTime? @db.Date
+  items        Json?
+  coaAccount   String?
+  pph          Decimal?  @db.Decimal(18, 2)
+  pphMode      String?
+  tipePph      String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   payments Payment[]
 
+  @@unique([supplierId, number])
   @@index([status])
   @@index([dueDate])
+  @@index([date])
   @@index([supplierId])
+  @@index([supplierPoId])
 }
 
 model Payment {
@@ -888,9 +1265,12 @@ model Payment {
   amount       Decimal       @db.Decimal(18, 2)
   date         DateTime      @db.Date
   method       PaymentMethod @default(TRANSFER)
+  accountCode  String?
   reference    String?
   fileId       Int?
+  file         File?         @relation("Payment_fileId", fields: [fileId], references: [id], onDelete: SetNull)
   createdById  Int?
+  creator      User?         @relation("PaymentCreator", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt    DateTime      @default(now())
 
   @@index([invoiceOutId])
@@ -898,40 +1278,50 @@ model Payment {
 }
 
 model Expense {
-  id             Int              @id @default(autoincrement())
-  date           DateTime         @db.Date
-  reporterId     Int
-  reporter       User             @relation("ExpenseReporter", fields: [reporterId], references: [id])
-  categoryId     Int?
-  category       ExpenseCategory? @relation(fields: [categoryId], references: [id])
-  amount         Decimal          @db.Decimal(18, 2)
-  description    String
-  status         ExpenseStatus    @default(DILAPORKAN)
-  projectId      Int?
-  project        Project?         @relation(fields: [projectId], references: [id])
-  surveyId       Int?
-  survey         Survey?          @relation(fields: [surveyId], references: [id])
-  deliveryNoteId Int?
-  deliveryNote   DeliveryNote?    @relation(fields: [deliveryNoteId], references: [id])
-  pocReportId    Int?
-  pocReport      PocReport?       @relation(fields: [pocReportId], references: [id])
-  visitReportId  Int?
-  visitReport    VisitReport?     @relation(fields: [visitReportId], references: [id])
-  costCenterId   Int?
-  costCenter     CostCenter?      @relation(fields: [costCenterId], references: [id])
-  receiptFileId  Int?
-  receiptFileIds String?          @db.Text
-  paidFileId     Int?
-  paidAt         DateTime?
-  rejectReason   String?
-  fundingSource  String           @default("PERUSAHAAN")
+  id                  Int                @id @default(autoincrement())
+  date                DateTime           @db.Date
+  reporterId          Int
+  reporter            User               @relation("ExpenseReporter", fields: [reporterId], references: [id])
+  categoryId          Int?
+  category            ExpenseCategory?   @relation(fields: [categoryId], references: [id])
+  amount              Decimal            @db.Decimal(18, 2)
+  description         String
+  status              ExpenseStatus      @default(DILAPORKAN)
+  projectId           Int?
+  project             Project?           @relation(fields: [projectId], references: [id])
+  surveyId            Int?
+  survey              Survey?            @relation(fields: [surveyId], references: [id])
+  deliveryNoteId      Int?
+  deliveryNote        DeliveryNote?      @relation(fields: [deliveryNoteId], references: [id])
+  pocReportId         Int?
+  pocReport           PocReport?         @relation(fields: [pocReportId], references: [id])
+  visitReportId       Int?
+  visitReport         VisitReport?       @relation(fields: [visitReportId], references: [id])
+  maintenanceReportId Int?
+  maintenanceReport   MaintenanceReport? @relation(fields: [maintenanceReportId], references: [id])
+  costCenterId        Int?
+  costCenter          CostCenter?        @relation(fields: [costCenterId], references: [id])
+  receiptFileId       Int?
+  receiptFile         File?              @relation("Expense_receiptFileId", fields: [receiptFileId], references: [id], onDelete: SetNull)
+  receiptFileIds      String?            @db.Text
+  paidFileId          Int?
+  paidFile            File?              @relation("Expense_paidFileId", fields: [paidFileId], references: [id], onDelete: SetNull)
+  paidAt              DateTime?
+  rejectReason        String?
+  fundingSource       String             @default("PERUSAHAAN")
   reimbursementStatus String?
-  paymentMethod  String?
-  approvedAmount Decimal?         @db.Decimal(18, 2)
-  paidAmount     Decimal?         @db.Decimal(18, 2)
-  paidById       Int?
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
+  paymentMethod       String?
+  approvedAmount      Decimal?           @db.Decimal(18, 2)
+  paidAmount          Decimal?           @db.Decimal(18, 2)
+  adminFee            Decimal?           @db.Decimal(18, 2)
+  paidAccountCode     String?
+  paidById            Int?
+  paidBy              User?              @relation("ExpensePayer", fields: [paidById], references: [id], onDelete: SetNull)
+  // Biaya yang dibayar dari uang jalan (jurnalnya mengurangi Uang Muka Karyawan, bukan hutang reimbursement)
+  cashAdvanceId       Int?
+  cashAdvance         CashAdvance?       @relation(fields: [cashAdvanceId], references: [id], onDelete: SetNull)
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
 
   @@index([status])
   @@index([reporterId])
@@ -940,7 +1330,96 @@ model Expense {
   @@index([surveyId])
   @@index([pocReportId])
   @@index([visitReportId])
+  @@index([maintenanceReportId])
   @@index([deliveryNoteId])
+  @@index([cashAdvanceId])
+}
+
+// ─────────────────────────────── Uang Jalan ───────────────────────────────
+
+/// Uang jalan / kasbon: diajukan karyawan, disetujui & dicairkan Finance (masuk "kantong" karyawan =
+/// Uang Muka Karyawan), lalu karyawan melaporkan biayanya. Saat laporan diverifikasi, biaya diakui &
+/// sisa dikembalikan ke kas (atau kelebihan dibayar perusahaan).
+model CashAdvance {
+  id                  Int                @id @default(autoincrement())
+  number              String             @unique
+  purpose             CashAdvancePurpose @default(LAINNYA)
+  description         String             @db.Text
+  surveyId            Int?
+  survey              Survey?            @relation(fields: [surveyId], references: [id], onDelete: SetNull)
+  deliveryNoteId      Int?
+  deliveryNote        DeliveryNote?      @relation(fields: [deliveryNoteId], references: [id], onDelete: SetNull)
+  projectId           Int?
+  project             Project?           @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  // Karyawan pemegang uang (yang berangkat survey / admin gudang / kurir)
+  employeeId          Int
+  employee            User               @relation("CashAdvanceEmployee", fields: [employeeId], references: [id])
+  requestedById       Int
+  requestedBy         User               @relation("CashAdvanceRequester", fields: [requestedById], references: [id])
+  amount              Decimal            @db.Decimal(18, 2)
+  neededDate          DateTime?          @db.Date
+  status              CashAdvanceStatus  @default(DIAJUKAN)
+  // Persetujuan
+  approvedAmount      Decimal?           @db.Decimal(18, 2)
+  approvedById        Int?
+  approvedBy          User?              @relation("CashAdvanceApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedAt          DateTime?
+  rejectReason        String?            @db.Text
+  // Pencairan (kas keluar)
+  disbursedAmount     Decimal?           @db.Decimal(18, 2)
+  disburseAdminFee    Decimal?           @db.Decimal(18, 2)
+  disbursedAt         DateTime?          @db.Date
+  disburseAccountCode String?
+  disburseMethod      String?
+  disburseFileId      Int?
+  disburseFile        File?              @relation("CashAdvance_disburseFileId", fields: [disburseFileId], references: [id], onDelete: SetNull)
+  disbursedById       Int?
+  disbursedBy         User?              @relation("CashAdvanceDisburser", fields: [disbursedById], references: [id], onDelete: SetNull)
+  // Laporan & penyelesaian
+  reportedAt          DateTime?
+  reportNote          String?            @db.Text
+  settledAt           DateTime?
+  settledById         Int?
+  settledBy           User?              @relation("CashAdvanceSettler", fields: [settledById], references: [id], onDelete: SetNull)
+  spentAmount         Decimal?           @db.Decimal(18, 2)
+  returnedAmount      Decimal?           @db.Decimal(18, 2)
+  returnAccountCode   String?
+  returnFileId        Int?
+  returnFile          File?              @relation("CashAdvance_returnFileId", fields: [returnFileId], references: [id], onDelete: SetNull)
+  reimbursedAmount    Decimal?           @db.Decimal(18, 2)
+  reimburseAdminFee   Decimal?           @db.Decimal(18, 2)
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  items    CashAdvanceItem[]
+  expenses Expense[]
+
+  @@index([status])
+  @@index([employeeId])
+  @@index([surveyId])
+  @@index([deliveryNoteId])
+  @@index([projectId])
+}
+
+/// Rincian biaya yang dilaporkan dari uang jalan (bensin, tol, parkir, makan, dll.) + foto nota.
+model CashAdvanceItem {
+  id             Int              @id @default(autoincrement())
+  cashAdvanceId  Int
+  cashAdvance    CashAdvance      @relation(fields: [cashAdvanceId], references: [id], onDelete: Cascade)
+  date           DateTime         @db.Date
+  description    String
+  amount         Decimal          @db.Decimal(18, 2)
+  categoryId     Int?
+  category       ExpenseCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  receiptFileIds Json?
+  /// Diisi Finance saat verifikasi: SAH, DITOLAK, atau REVISI (catatan revisi di rejectReason).
+  status         CashAdvanceItemStatus @default(DIAJUKAN)
+  /// Nominal yang disahkan (≤ amount). Selisihnya menjadi tanggungan karyawan.
+  approvedAmount Decimal?         @db.Decimal(18, 2)
+  rejectReason   String?          @db.Text
+  createdAt      DateTime         @default(now())
+
+  @@index([cashAdvanceId])
 }
 
 // ─────────────────────────────── Project ───────────────────────────────
@@ -955,39 +1434,54 @@ model Project {
   pic           User          @relation("ProjectPic", fields: [picId], references: [id])
   quotationId   Int?
   quotation     Quotation?    @relation(fields: [quotationId], references: [id])
+  /// Prospek asal proyek (juga bila prospek belum punya penawaran). Satu prospek = satu proyek.
+  leadId        Int?
+  lead          Lead?         @relation(fields: [leadId], references: [id], onDelete: SetNull)
   startDate     DateTime      @db.Date
   endDate       DateTime?     @db.Date
   status        ProjectStatus @default(BERJALAN)
   progress      Int           @default(0)
   paymentStatus PaymentStatus @default(BELUM_LUNAS)
   prdFileId     Int?
+  prdFile       File?         @relation("Project_prdFileId", fields: [prdFileId], references: [id], onDelete: SetNull)
   bahpFileId    Int?
+  bahpFile      File?         @relation("Project_bahpFileId", fields: [bahpFileId], references: [id], onDelete: SetNull)
   bastFileId    Int?
+  bastFile      File?         @relation("Project_bastFileId", fields: [bastFileId], references: [id], onDelete: SetNull)
   doFileId      Int?
+  doFile        File?         @relation("Project_doFileId", fields: [doFileId], references: [id], onDelete: SetNull)
   boqFileId     Int?
+  boqFile       File?         @relation("Project_boqFileId", fields: [boqFileId], references: [id], onDelete: SetNull)
   notes         String?
   completedAt   DateTime?
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
-  members          ProjectMember[]
-  tasks            Task[]
-  requirements     ProjectRequirement[]
-  reservations     StockReservation[]
-  movements        StockMovement[]
-  invoices         InvoiceOut[]
-  expenses         Expense[]
-  pocReports       PocReport[]
-  visitReports     VisitReport[]
-  dnLocations      DeliveryNoteLocation[]
-  purchaseRequests PurchaseRequest[]
-  serialUnits      SerialUnit[]
-  supplierPOs      SupplierPO[]
-  receivings       Receiving[]
+  members            ProjectMember[]
+  tasks              Task[]
+  requirements       ProjectRequirement[]
+  reservations       StockReservation[]
+  movements          StockMovement[]
+  invoices           InvoiceOut[]
+  expenses           Expense[]
+  pocReports         PocReport[]
+  visitReports       VisitReport[]
+  maintenanceReports MaintenanceReport[]
+  dnLocations        DeliveryNoteLocation[]
+  purchaseRequests   PurchaseRequest[]
+  serialUnits        SerialUnit[]
+  supplierPOs        SupplierPO[]
+  receivings         Receiving[]
+  serialHistory      SerialUnitHistory[]    @relation("SerialHistProject")
+  calendarEvents     CalendarEvent[]        @relation("CalendarProject")
+  clientPOs          ClientPO[]
+  cashAdvances       CashAdvance[]
 
   @@index([status])
   @@index([picId])
   @@index([customerId])
+  @@index([leadId])
+  @@index([quotationId])
 }
 
 model ProjectMember {
@@ -1007,9 +1501,10 @@ model Task {
   parentId      Int?
   parent        Task?      @relation("TaskTree", fields: [parentId], references: [id])
   children      Task[]     @relation("TaskTree")
-  name          String
-  description   String?    @db.Text
-  assigneeId    Int?
+  name           String
+  description    String?    @db.Text
+  completionNote String?    @db.Text
+  assigneeId     Int?
   assignee      User?      @relation("TaskAssignee", fields: [assigneeId], references: [id])
   dueDate       DateTime?  @db.Date
   priority      Priority   @default(SEDANG)
@@ -1017,8 +1512,11 @@ model Task {
   progress      Int        @default(0)
   needsPurchase Boolean    @default(false)
   bahpFileId    Int?
+  bahpFile      File?      @relation("Task_bahpFileId", fields: [bahpFileId], references: [id], onDelete: SetNull)
   bastFileId    Int?
+  bastFile      File?      @relation("Task_bastFileId", fields: [bastFileId], references: [id], onDelete: SetNull)
   doFileId      Int?
+  doFile        File?      @relation("Task_doFileId", fields: [doFileId], references: [id], onDelete: SetNull)
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
 
@@ -1031,19 +1529,20 @@ model Task {
 }
 
 model ProjectRequirement {
-  id          Int               @id @default(autoincrement())
-  projectId   Int
-  project     Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  taskId      Int?
-  task        Task?             @relation(fields: [taskId], references: [id])
-  productId   Int
-  product     Product           @relation(fields: [productId], references: [id])
-  qty         Int
-  reservedQty Int               @default(0)
-  serials     String?           @db.LongText
-  status      RequirementStatus @default(DIBUTUHKAN)
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
+  id           Int                @id @default(autoincrement())
+  projectId    Int
+  project      Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  taskId       Int?
+  task         Task?              @relation(fields: [taskId], references: [id])
+  productId    Int
+  product      Product            @relation(fields: [productId], references: [id])
+  qty          Int
+  reservedQty  Int                @default(0)
+  serials      String?            @db.LongText
+  status       RequirementStatus  @default(DIBUTUHKAN)
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  reservations StockReservation[] @relation("ReservationRequirement")
 
   @@index([projectId])
   @@index([productId])
@@ -1052,38 +1551,49 @@ model ProjectRequirement {
 // ─────────────────────────────── Procurement ───────────────────────────────
 
 model PurchaseRequest {
-  id                Int           @id @default(autoincrement())
-  number            String        @unique
-  date              DateTime      @db.Date
-  requesterId       Int
-  requester         User          @relation("PRRequester", fields: [requesterId], references: [id])
-  costType          CostType
-  procurementSource String?       @default("SUPPLIER")
-  paymentMethod     String?       @default("UTANG")
-  projectId         Int?
-  project           Project?      @relation(fields: [projectId], references: [id])
-  taskId            Int?
-  task              Task?         @relation(fields: [taskId], references: [id])
-  supplierId        Int?
-  supplier          Supplier?     @relation(fields: [supplierId], references: [id])
-  condition         ItemCondition @default(BARU)
-  estimatedCost     Decimal       @default(0) @db.Decimal(18, 2)
-  purpose           String
-  otherNote         String?
-  evidenceFileId    Int?
-  doFileId          Int?
-  paymentProofFileId Int?
-  paymentStatus     String?       @default("BELUM_DIBAYAR")
-  dueDate           DateTime?     @db.Date
-  status            PrStatus      @default(DIAJUKAN)
-  rejectReason      String?
-  createdAt         DateTime      @default(now())
-  updatedAt         DateTime      @updatedAt
+  id                  Int                   @id @default(autoincrement())
+  number              String                @unique
+  date                DateTime              @db.Date
+  requesterId         Int
+  requester           User                  @relation("PRRequester", fields: [requesterId], references: [id])
+  costType            CostType
+  procurementSource   ProcurementSource     @default(SUPPLIER)
+  paymentMethod       PurchasePaymentMethod @default(UTANG)
+  // Mode PPN harga barang (dulu tag "[PPN:x]" di otherNote)
+  ppnMode             PpnMode               @default(none)
+  // Semua barang pakai-habis untuk proyek (dulu tag "[ALL_CONSUMABLES]" di otherNote)
+  isProjectConsumable Boolean               @default(false)
+  projectId           Int?
+  project             Project?              @relation(fields: [projectId], references: [id])
+  taskId              Int?
+  task                Task?                 @relation(fields: [taskId], references: [id])
+  supplierId          Int?
+  supplier            Supplier?             @relation(fields: [supplierId], references: [id])
+  condition           ItemCondition         @default(BARU)
+  estimatedCost       Decimal               @default(0) @db.Decimal(18, 2)
+  purpose             String
+  otherNote           String?
+  evidenceFileId      Int?
+  evidenceFile        File?                 @relation("PurchaseRequest_evidenceFileId", fields: [evidenceFileId], references: [id], onDelete: SetNull)
+  doFileId            Int?
+  doFile              File?                 @relation("PurchaseRequest_doFileId", fields: [doFileId], references: [id], onDelete: SetNull)
+  paymentProofFileId  Int?
+  paymentProofFile    File?                 @relation("PurchaseRequest_paymentProofFileId", fields: [paymentProofFileId], references: [id], onDelete: SetNull)
+  paymentStatus       PrPaymentStatus       @default(BELUM_DIBAYAR)
+  // Kode akun kas/bank sumber pembayaran (mis. 1000.01). Satu-satunya tempat; dulu disisipkan sebagai tag di otherNote.
+  paymentAccountCode  String?
+  dueDate             DateTime?             @db.Date
+  status              PrStatus              @default(DIAJUKAN)
+  rejectReason        String?
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
 
-  items        PurchaseRequestItem[]
-  supplierPOs  SupplierPO[]
-  reservations StockReservation[]
-  receivings   Receiving[]
+  items               PurchaseRequestItem[]
+  supplierPOs         SupplierPO[]
+  reservations        StockReservation[]
+  receivings          Receiving[]
+  emergencyQuotations Quotation[]           @relation("QuotationEmergencyPr")
+  emergencyInvoices   InvoiceOut[]          @relation("InvoiceEmergencyPr")
 
   @@index([status])
   @@index([projectId])
@@ -1092,50 +1602,70 @@ model PurchaseRequest {
 }
 
 model PurchaseRequestItem {
-  id         Int             @id @default(autoincrement())
-  requestId  Int
-  request    PurchaseRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
-  productId  Int?
-  product    Product?        @relation(fields: [productId], references: [id])
-  customName String?
-  customUnit String?
-  qty        Int
-  unitCost   Decimal         @default(0) @db.Decimal(18, 2)
-  serials    String?         @db.LongText
+  id           Int             @id @default(autoincrement())
+  requestId    Int
+  request      PurchaseRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  productId    Int?
+  product      Product?        @relation(fields: [productId], references: [id])
+  customName   String?
+  customUnit   String?
+  qty          Int
+  unitCost     Decimal         @default(0) @db.Decimal(18, 4)
+  serials      String?         @db.LongText
+  // Barang pakai-habis proyek (dulu awalan "[PAKAI_HABIS]" di customName)
+  isConsumable Boolean         @default(false)
 
   @@index([requestId])
 }
 
 model SupplierPO {
-  id             Int              @id @default(autoincrement())
-  number         String           @unique
-  supplierId     Int
-  supplier       Supplier         @relation(fields: [supplierId], references: [id])
-  requestId      Int?
-  request        PurchaseRequest? @relation(fields: [requestId], references: [id])
-  projectId      Int?
-  project        Project?         @relation(fields: [projectId], references: [id])
-  date           DateTime         @db.Date
-  eta            DateTime?        @db.Date
-  paymentTerms   String?
-  total          Decimal          @db.Decimal(18, 2)
-  status         PoStatus         @default(MENUNGGU_PERSETUJUAN)
-  shipmentStatus ShipmentStatus   @default(DI_SUPPLIER)
-  fileId         Int?
-  doFileId       Int?
-  createdById    Int?
-  creator        User?            @relation("POCreator", fields: [createdById], references: [id])
-  arrivedAt      DateTime?
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
+  id               Int              @id @default(autoincrement())
+  number           String           @unique
+  supplierId       Int
+  supplier         Supplier         @relation(fields: [supplierId], references: [id])
+  requestId        Int?
+  request          PurchaseRequest? @relation(fields: [requestId], references: [id])
+  projectId        Int?
+  project          Project?         @relation(fields: [projectId], references: [id])
+  date             DateTime         @db.Date
+  eta              DateTime?        @db.Date
+  paymentTerms     String?
+  total            Decimal          @db.Decimal(18, 2)
+  status           PoStatus         @default(MENUNGGU_PERSETUJUAN)
+  shipmentStatus   ShipmentStatus   @default(DI_SUPPLIER)
+  fileId           Int?
+  file             File?            @relation("SupplierPO_fileId", fields: [fileId], references: [id], onDelete: SetNull)
+  doFileId         Int?
+  doFile           File?            @relation("SupplierPO_doFileId", fields: [doFileId], references: [id], onDelete: SetNull)
+  createdById      Int?
+  creator          User?            @relation("POCreator", fields: [createdById], references: [id])
+  arrivedAt        DateTime?
+  // Metadata PO (dulu JSON di SystemSetting "supplier-po:meta:<id>")
+  supplierSoNumber String?
+  soFileId         Int?
+  soFile           File?            @relation("SupplierPO_soFileId", fields: [soFileId], references: [id], onDelete: SetNull)
+  // Penanda pembayaran manual dari Finance
+  manualStatus     PoManualStatus?
+  ppnMode          PpnMode?
+  dpp              Decimal?         @db.Decimal(18, 2)
+  ppn              Decimal?         @db.Decimal(18, 2)
+  pphMode          String?
+  tipePph          String?
+  pph              Decimal?         @db.Decimal(18, 2)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
 
   items      SupplierPOItem[]
   receivings Receiving[]
   invoiceIns InvoiceIn[]
+  returns    DamageReport[]
 
   @@index([status])
   @@index([shipmentStatus])
   @@index([supplierId])
+  @@index([projectId])
+  @@index([requestId])
+  @@index([date])
 }
 
 model SupplierPOItem {
@@ -1147,41 +1677,48 @@ model SupplierPOItem {
   customName  String?
   customUnit  String?
   qty         Int
-  price       Decimal    @db.Decimal(18, 2)
+  price       Decimal    @db.Decimal(18, 4)
+  diskon      Decimal    @default(0) @db.Decimal(18, 2)
+  diskonPct   Decimal?   @db.Decimal(5, 2)
   receivedQty Int        @default(0)
 
   @@index([poId])
 }
 
 model Receiving {
-  id            Int             @id @default(autoincrement())
-  number        String          @unique
+  id            Int              @id @default(autoincrement())
+  number        String           @unique
   supplierPoId  Int?
-  supplierPo    SupplierPO?     @relation(fields: [supplierPoId], references: [id])
+  supplierPo    SupplierPO?      @relation(fields: [supplierPoId], references: [id])
   requestId     Int?
   request       PurchaseRequest? @relation(fields: [requestId], references: [id])
   supplierName  String?
   warehouseId   Int?
-  warehouse     Warehouse?      @relation(fields: [warehouseId], references: [id])
+  warehouse     Warehouse?       @relation(fields: [warehouseId], references: [id])
   projectId     Int?
-  project       Project?        @relation(fields: [projectId], references: [id])
-  date          DateTime        @db.Date
+  project       Project?         @relation(fields: [projectId], references: [id])
+  date          DateTime         @db.Date
   receiverId    Int
-  receiver      User            @relation(fields: [receiverId], references: [id])
-  status        ReceivingStatus @default(MENUNGGU)
-  conditionNote String?         @db.Text
+  receiver      User             @relation(fields: [receiverId], references: [id])
+  status        ReceivingStatus  @default(MENUNGGU)
+  conditionNote String?          @db.Text
   receiptFileId Int?
+  receiptFile   File?            @relation("Receiving_receiptFileId", fields: [receiptFileId], references: [id], onDelete: SetNull)
   photoFileId   Int?
-  createdAt     DateTime        @default(now())
-  updatedAt     DateTime        @updatedAt
+  photoFile     File?            @relation("Receiving_photoFileId", fields: [photoFileId], references: [id], onDelete: SetNull)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
 
   items        ReceivingItem[]
   issueReports IssueReport[]
+  movements    StockMovement[] @relation("MovementReceiving")
 
   @@index([status])
   @@index([supplierPoId])
   @@index([requestId])
   @@index([warehouseId])
+  @@index([projectId])
+  @@index([date])
 }
 
 model ReceivingItem {
@@ -1209,6 +1746,7 @@ model IssueReport {
   qty         Int          @default(1)
   description String
   fileId      Int?
+  file        File?        @relation("IssueReport_fileId", fields: [fileId], references: [id], onDelete: SetNull)
   reporterId  Int
   reporter    User         @relation(fields: [reporterId], references: [id])
   status      DamageStatus @default(DILAPORKAN)
@@ -1246,6 +1784,8 @@ model StockMovement {
   toWarehouseId   Int?
   toWarehouse     Warehouse?       @relation("MoveTo", fields: [toWarehouseId], references: [id])
   qty             Int
+  unitCost        Decimal?         @db.Decimal(18, 4)
+  totalCost       Decimal?         @db.Decimal(18, 2)
   serialUnitId    Int?
   serialUnit      SerialUnit?      @relation(fields: [serialUnitId], references: [id])
   projectId       Int?
@@ -1253,6 +1793,7 @@ model StockMovement {
   deliveryNoteId  Int?
   deliveryNote    DeliveryNote?    @relation(fields: [deliveryNoteId], references: [id])
   receivingId     Int?
+  receiving       Receiving?       @relation("MovementReceiving", fields: [receivingId], references: [id], onDelete: SetNull)
   reason          String?
   createdById     Int?
   creator         User?            @relation(fields: [createdById], references: [id])
@@ -1264,6 +1805,8 @@ model StockMovement {
   @@index([fromWarehouseId])
   @@index([toWarehouseId])
   @@index([deliveryNoteId])
+  @@index([projectId])
+  @@index([receivingId])
 }
 
 model SerialUnit {
@@ -1299,7 +1842,9 @@ model SerialUnitHistory {
   serialUnit   SerialUnit   @relation(fields: [serialUnitId], references: [id], onDelete: Cascade)
   status       SerialStatus
   warehouseId  Int?
+  warehouse    Warehouse?   @relation("SerialHistWarehouse", fields: [warehouseId], references: [id], onDelete: SetNull)
   projectId    Int?
+  project      Project?     @relation("SerialHistProject", fields: [projectId], references: [id], onDelete: SetNull)
   note         String?
   changedById  Int?
   changer      User?        @relation(fields: [changedById], references: [id])
@@ -1309,23 +1854,24 @@ model SerialUnitHistory {
 }
 
 model StockReservation {
-  id                Int              @id @default(autoincrement())
+  id                Int                 @id @default(autoincrement())
   projectId         Int?
-  project           Project?         @relation(fields: [projectId], references: [id])
+  project           Project?            @relation(fields: [projectId], references: [id])
   quotationId       Int?
-  quotation         Quotation?       @relation(fields: [quotationId], references: [id])
+  quotation         Quotation?          @relation(fields: [quotationId], references: [id])
   invoiceId         Int?
-  invoice           InvoiceOut?      @relation(fields: [invoiceId], references: [id])
+  invoice           InvoiceOut?         @relation(fields: [invoiceId], references: [id])
   purchaseRequestId Int?
-  purchaseRequest   PurchaseRequest? @relation(fields: [purchaseRequestId], references: [id])
+  purchaseRequest   PurchaseRequest?    @relation(fields: [purchaseRequestId], references: [id])
   productId         Int?
-  product           Product?         @relation(fields: [productId], references: [id])
+  product           Product?            @relation(fields: [productId], references: [id])
   serialUnitId      Int?
-  serialUnit        SerialUnit?      @relation(fields: [serialUnitId], references: [id])
-  qty               Int              @default(1)
+  serialUnit        SerialUnit?         @relation(fields: [serialUnitId], references: [id])
+  qty               Int                 @default(1)
   requirementId     Int?
+  requirement       ProjectRequirement? @relation("ReservationRequirement", fields: [requirementId], references: [id], onDelete: SetNull)
   releasedAt        DateTime?
-  createdAt         DateTime         @default(now())
+  createdAt         DateTime            @default(now())
 
   @@index([projectId])
   @@index([quotationId])
@@ -1369,52 +1915,90 @@ model StockOpnameDetail {
 }
 
 model DamageReport {
-  id           Int          @id @default(autoincrement())
-  date         DateTime     @db.Date
-  productId    Int
-  product      Product      @relation(fields: [productId], references: [id])
-  serialUnitId Int?
-  serialUnit   SerialUnit?  @relation(fields: [serialUnitId], references: [id])
-  type         IssueType
-  qty          Int          @default(1)
-  description  String
-  fileId       Int?
-  reporterId   Int
-  reporter     User         @relation(fields: [reporterId], references: [id])
-  status       DamageStatus @default(DILAPORKAN)
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
+  id              Int            @id @default(autoincrement())
+  date            DateTime       @db.Date
+  productId       Int
+  product         Product        @relation(fields: [productId], references: [id])
+  serialUnitId    Int?
+  serialUnit      SerialUnit?    @relation(fields: [serialUnitId], references: [id])
+  type            IssueType
+  // Jenis laporan & PO asal retur (dulu tag "[RETUR-PEMBELIAN]" / "[PO: ...]" di description)
+  category        DamageCategory @default(KERUSAKAN)
+  supplierPoId    Int?
+  supplierPo      SupplierPO?    @relation(fields: [supplierPoId], references: [id], onDelete: SetNull)
+  qty             Int            @default(1)
+  description     String
+  // Catatan penggantian (dulu tag "[DIGANTI: ...]" di description)
+  replacementNote String?
+  fileId          Int?
+  file            File?          @relation("DamageReport_fileId", fields: [fileId], references: [id], onDelete: SetNull)
+  reporterId      Int
+  reporter        User           @relation(fields: [reporterId], references: [id])
+  status          DamageStatus   @default(DILAPORKAN)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
 
   @@index([status])
+  @@index([supplierPoId])
+  @@index([category])
 }
 
 // ─────────────────────────────── Surat jalan ───────────────────────────────
 
 model DeliveryNote {
-  id           Int            @id @default(autoincrement())
-  number       String         @unique
-  creatorId    Int
-  creator      User           @relation("DNCreator", fields: [creatorId], references: [id])
-  withGoods    Boolean        @default(false)
-  date         DateTime       @db.Date
-  status       DeliveryStatus @default(PENDING)
-  receiveById  Int?
-  receivedAt   DateTime?
-  scanFileId   Int?
-  reportText   String?        @db.LongText
-  reportFileId Int?
-  reportAt     DateTime?
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
+  id               Int            @id @default(autoincrement())
+  number           String         @unique
+  creatorId        Int
+  creator          User           @relation("DNCreator", fields: [creatorId], references: [id])
+  withGoods        Boolean        @default(false)
+  date             DateTime       @db.Date
+  status           DeliveryStatus @default(PENDING)
+  // Dokumen penjualan yang dikirim (dulu tag "[so:id]" / "[inv:id]" di alasan surat jalan)
+  clientPoId       Int?
+  clientPo         ClientPO?      @relation(fields: [clientPoId], references: [id], onDelete: SetNull)
+  invoiceId        Int?
+  invoice          InvoiceOut?    @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  receiveById      Int?
+  receivedBy       User?          @relation("DNReceiver", fields: [receiveById], references: [id], onDelete: SetNull)
+  receivedAt       DateTime?
+  /// Pengirim: karyawan (senderId) atau ekspedisi / kurir luar (senderName) + no. kendaraan
+  senderId         Int?
+  sender           User?          @relation("DNSender", fields: [senderId], references: [id], onDelete: SetNull)
+  senderName       String?
+  vehicleNo        String?
+  /// Gudang asal & petugas gudang yang mengeluarkan barang (menandatangani surat jalan)
+  warehouseId      Int?
+  warehouse        Warehouse?     @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  warehouseStaffId Int?
+  warehouseStaff   User?          @relation("DNWarehouseStaff", fields: [warehouseStaffId], references: [id], onDelete: SetNull)
+  /// Penerima di lokasi. Surat jalan project: PM project (recipientUserId).
+  recipientUserId  Int?
+  recipientUser    User?          @relation("DNRecipient", fields: [recipientUserId], references: [id], onDelete: SetNull)
+  recipientName    String?
+  recipientTitle   String?
+  recipientPhone   String?
+  scanFileId       Int?
+  scanFile         File?          @relation("DeliveryNote_scanFileId", fields: [scanFileId], references: [id], onDelete: SetNull)
+  reportText       String?        @db.LongText
+  reportFileId     Int?
+  reportFile       File?          @relation("DeliveryNote_reportFileId", fields: [reportFileId], references: [id], onDelete: SetNull)
+  reportAt         DateTime?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
 
-  locations DeliveryNoteLocation[]
-  items     DeliveryNoteItem[]
-  movements StockMovement[]
-  expenses  Expense[]
+  locations    DeliveryNoteLocation[]
+  items        DeliveryNoteItem[]
+  movements    StockMovement[]
+  expenses     Expense[]
+  cashAdvances CashAdvance[]
 
   @@index([status])
   @@index([creatorId])
   @@index([date])
+  @@index([clientPoId])
+  @@index([invoiceId])
+  @@index([recipientUserId])
+  @@index([warehouseId])
 }
 
 model DeliveryNoteLocation {
@@ -1435,12 +2019,15 @@ model DeliveryNoteItem {
   deliveryNote   DeliveryNote @relation(fields: [deliveryNoteId], references: [id], onDelete: Cascade)
   productId      Int
   product        Product      @relation(fields: [productId], references: [id])
+  warehouseId    Int?
+  warehouse      Warehouse?   @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
   qty            Int          @default(1)
   serials        String?      @db.LongText
   note           String?
 
   @@index([deliveryNoteId])
   @@index([productId])
+  @@index([warehouseId])
 }
 
 // ─────────────────────────────── (relasi terakhir) ───────────────────────────────
@@ -1448,51 +2035,122 @@ model DeliveryNoteItem {
 // ─────────────────────────────── HR: Absensi & Payroll ───────────────────────────────
 
 model Attendance {
-  id            Int       @id @default(autoincrement())
-  userId        Int
-  date          DateTime  @db.Date
-  checkIn       DateTime?
-  checkOut      DateTime?
-  status        String    @default("HADIR")
-  overtimeHours Decimal   @default(0) @db.Decimal(6, 2)
-  notes         String?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  id                     Int       @id @default(autoincrement())
+  userId                 Int
+  user                   User      @relation("AttendanceUser", fields: [userId], references: [id], onDelete: Restrict)
+  date                   DateTime  @db.Date
+  checkIn                DateTime?
+  checkOut               DateTime?
+  status                 String    @default("HADIR")
+  overtimeHours          Decimal   @default(0) @db.Decimal(6, 2)
+  notes                  String?
+  checkInPhotoFileId     Int?
+  checkInLatitude        Float?
+  checkInLongitude       Float?
+  checkInAccuracy        Float?
+  checkInDistanceMeters  Float?
+  checkInLocationStatus  String?
+  checkInAddress         String?
+  checkOutPhotoFileId    Int?
+  checkOutLatitude       Float?
+  checkOutLongitude      Float?
+  checkOutAccuracy       Float?
+  checkOutDistanceMeters Float?
+  checkOutLocationStatus String?
+  checkOutAddress        String?
+  lateMinutes            Int       @default(0)
+  verificationStatus     String    @default("TERVERIFIKASI")
+  verifiedById           Int?
+  verifiedAt             DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 
   @@unique([userId, date])
   @@index([date])
+  @@index([verificationStatus])
+}
+
+/// Data kepegawaian karyawan (master data karyawan). Akun login & jabatan ada di User.
+model EmployeeProfile {
+  userId          Int       @id
+  user            User      @relation("EmployeeProfileUser", fields: [userId], references: [id], onDelete: Cascade)
+  employeeNo      String?   @unique
+  nik             String?
+  npwp            String?
+  birthPlace      String?
+  birthDate       DateTime? @db.Date
+  gender          String?
+  address         String?   @db.Text
+  joinDate        DateTime? @db.Date
+  /// TETAP | KONTRAK | HARIAN | MAGANG
+  employmentType  String    @default("TETAP")
+  contractEndDate DateTime? @db.Date
+  bankName        String?
+  bankAccountNo   String?
+  bankAccountName String?
+  bpjsKesNo       String?
+  bpjsTkNo        String?
+  emergencyName   String?
+  emergencyPhone  String?
+  updatedAt       DateTime  @updatedAt
 }
 
 model SalaryConfig {
-  userId      Int      @id
-  basicSalary Decimal  @default(0) @db.Decimal(18, 2)
-  allowance   Decimal  @default(0) @db.Decimal(18, 2)
-  ptkp        String   @default("TK/0")
-  hasNpwp     Boolean  @default(true)
-  pph21Rate   Decimal? @db.Decimal(6, 3)
-  updatedAt   DateTime @updatedAt
+  userId        Int      @id
+  user          User     @relation("SalaryConfigUser", fields: [userId], references: [id], onDelete: Cascade)
+  basicSalary   Decimal  @default(0) @db.Decimal(18, 2)
+  /// Tunjangan tetap per bulan (ikut dasar BPJS)
+  allowance     Decimal  @default(0) @db.Decimal(18, 2)
+  /// Uang makan / transport per hari hadir (tunjangan tidak tetap)
+  mealAllowance Decimal  @default(0) @db.Decimal(18, 2)
+  ptkp          String   @default("TK/0")
+  hasNpwp       Boolean  @default(true)
+  pph21Rate     Decimal? @db.Decimal(6, 3)
+  /// Ikut BPJS Kesehatan / BPJS Ketenagakerjaan (JHT, JKK, JKM) / Jaminan Pensiun
+  bpjsKes       Boolean  @default(true)
+  bpjsTk        Boolean  @default(true)
+  bpjsJp        Boolean  @default(true)
+  updatedAt     DateTime @updatedAt
 }
 
 model PayrollSlip {
-  id            Int       @id @default(autoincrement())
-  period        String
-  userId        Int
-  basicSalary   Decimal   @default(0) @db.Decimal(18, 2)
-  allowance     Decimal   @default(0) @db.Decimal(18, 2)
-  overtimePay   Decimal   @default(0) @db.Decimal(18, 2)
-  absentDeduct  Decimal   @default(0) @db.Decimal(18, 2)
-  grossSalary   Decimal   @default(0) @db.Decimal(18, 2)
-  bpjs          Decimal   @default(0) @db.Decimal(18, 2)
-  pph21         Decimal   @default(0) @db.Decimal(18, 2)
-  netSalary     Decimal   @default(0) @db.Decimal(18, 2)
-  workDays      Int       @default(0)
-  presentDays   Int       @default(0)
-  absentDays    Int       @default(0)
-  lateCount     Int       @default(0)
-  status        String    @default("DRAFT")
-  paidAt        DateTime?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  id              Int       @id @default(autoincrement())
+  period          String
+  userId          Int
+  user            User      @relation("PayrollSlipUser", fields: [userId], references: [id], onDelete: Restrict)
+  basicSalary     Decimal   @default(0) @db.Decimal(18, 2)
+  allowance       Decimal   @default(0) @db.Decimal(18, 2)
+  overtimePay     Decimal   @default(0) @db.Decimal(18, 2)
+  absentDeduct    Decimal   @default(0) @db.Decimal(18, 2)
+  /// Uang makan / transport (per hari hadir)
+  mealAllowance   Decimal   @default(0) @db.Decimal(18, 2)
+  /// Bonus / insentif / THR / penghasilan lain periode ini (diisi manual sebelum dibayar)
+  otherIncome     Decimal   @default(0) @db.Decimal(18, 2)
+  grossSalary     Decimal   @default(0) @db.Decimal(18, 2)
+  /// Total iuran BPJS porsi karyawan (dipotong dari gaji)
+  bpjs            Decimal   @default(0) @db.Decimal(18, 2)
+  /// Total iuran BPJS porsi perusahaan (beban perusahaan, tidak dipotong)
+  bpjsCompany     Decimal   @default(0) @db.Decimal(18, 2)
+  /// Dasar PPh 21 (bruto + premi JKK/JKM/Kesehatan yang dibayar perusahaan)
+  taxBase         Decimal   @default(0) @db.Decimal(18, 2)
+  terCategory     String?
+  terRate         Decimal   @default(0) @db.Decimal(6, 3)
+  pph21           Decimal   @default(0) @db.Decimal(18, 2)
+  /// Potongan lain: cicilan pinjaman / kasbon karyawan
+  otherDeduction  Decimal   @default(0) @db.Decimal(18, 2)
+  netSalary       Decimal   @default(0) @db.Decimal(18, 2)
+  /// Rincian BPJS per program (JHT, JP, JKK, JKM, Kesehatan) — porsi karyawan & perusahaan
+  detail          Json?
+  note            String?   @db.Text
+  workDays        Int       @default(0)
+  presentDays     Int       @default(0)
+  absentDays      Int       @default(0)
+  lateCount       Int       @default(0)
+  status          String    @default("DRAFT")
+  paidAccountCode String?
+  paidAt          DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   @@unique([period, userId])
   @@index([period])
@@ -1501,48 +2159,51 @@ model PayrollSlip {
 // ─────────────────────────────── POC (Proof of Concept / Demo / Expo) ───────────────────────────────
 
 model PocReport {
-  id                  Int            @id @default(autoincrement())
-  number              String         @unique
+  id                  Int       @id @default(autoincrement())
+  number              String    @unique
   title               String
-  description         String?        @db.Text
-  date                DateTime       @db.Date
-  endDate             DateTime?      @db.Date
+  description         String?   @db.Text
+  date                DateTime  @db.Date
+  endDate             DateTime? @db.Date
   location            String?
-  type                String         @default("DEMO_CLIENT")
-  status              String         @default("Draft")
+  type                String    @default("DEMO_CLIENT")
+  status              String    @default("Draft")
   resultStatus        String?
   clientName          String?
   customerId          Int?
-  customer            Customer?      @relation(fields: [customerId], references: [id])
+  customer            Customer? @relation(fields: [customerId], references: [id])
   projectId           Int?
-  project             Project?       @relation(fields: [projectId], references: [id])
+  project             Project?  @relation(fields: [projectId], references: [id])
   leadId              Int?
-  lead                Lead?          @relation(fields: [leadId], references: [id])
-  targetCriteria      String?        @db.Text
-  productsTested      String?        @db.Text
-  budget              Decimal        @default(0) @db.Decimal(18, 2)
-  actualCost          Decimal        @default(0) @db.Decimal(18, 2)
-  actualExecutionDate DateTime?      @db.Date
-  actualAttendees     String?        @db.Text
-  activitiesDone      String?        @db.Text
-  testResults         String?        @db.Text
-  issuesFound         String?        @db.Text
-  followUpNeeded      String?        @db.Text
-  conclusion          String?        @db.Text
-  recommendations     String?        @db.Text
+  lead                Lead?     @relation(fields: [leadId], references: [id])
+  targetCriteria      String?   @db.Text
+  productsTested      String?   @db.Text
+  budget              Decimal   @default(0) @db.Decimal(18, 2)
+  actualCost          Decimal   @default(0) @db.Decimal(18, 2)
+  actualExecutionDate DateTime? @db.Date
+  actualAttendees     String?   @db.Text
+  activitiesDone      String?   @db.Text
+  testResults         String?   @db.Text
+  issuesFound         String?   @db.Text
+  followUpNeeded      String?   @db.Text
+  conclusion          String?   @db.Text
+  recommendations     String?   @db.Text
   companyHeader       String?
   logoFileId          Int?
+  logoFile            File?     @relation("PocReport_logoFileId", fields: [logoFileId], references: [id], onDelete: SetNull)
   documentFileId      Int?
+  documentFile        File?     @relation("PocReport_documentFileId", fields: [documentFileId], references: [id], onDelete: SetNull)
   ownerId             Int
-  owner               User           @relation("PocOwner", fields: [ownerId], references: [id])
+  owner               User      @relation("PocOwner", fields: [ownerId], references: [id])
   createdById         Int
-  createdAt           DateTime       @default(now())
-  updatedAt           DateTime       @updatedAt
+  createdBy           User      @relation("PocCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
-  members             PocMember[]
-  checklists          PocChecklist[]
-  expenses            Expense[]
-  followUps           FollowUp[]
+  members    PocMember[]
+  checklists PocChecklist[]
+  expenses   Expense[]
+  followUps  FollowUp[]
 
   @@index([status])
   @@index([date])
@@ -1571,6 +2232,7 @@ model PocChecklist {
   isDone      Boolean   @default(false)
   dueDate     DateTime? @db.Date
   assigneeId  Int?
+  assignee    User?     @relation("PocChecklistAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   notes       String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -1581,53 +2243,56 @@ model PocChecklist {
 // ─────────────────────────────── Kunjungan / Offline Meeting ───────────────────────────────
 
 model VisitReport {
-  id                     Int                @id @default(autoincrement())
-  number                 String             @unique
-  title                  String
-  activityTypeId         Int?
-  activityType           VisitActivityType? @relation(fields: [activityTypeId], references: [id])
-  activityTypeName       String?
-  status                 String             @default("Planned")
-  date                   DateTime           @db.Date
-  endDate                DateTime?          @db.Date
-  location               String?
-  clientName             String?
-  clientContact          String?
-  customerId             Int?
-  customer               Customer?          @relation(fields: [customerId], references: [id])
-  leadId                 Int?
-  lead                   Lead?              @relation(fields: [leadId], references: [id])
-  projectId              Int?
-  project                Project?           @relation(fields: [projectId], references: [id])
-  purpose                String?            @db.Text
-  description            String?            @db.Text
+  id               Int                @id @default(autoincrement())
+  number           String             @unique
+  title            String
+  activityTypeId   Int?
+  activityType     VisitActivityType? @relation(fields: [activityTypeId], references: [id])
+  activityTypeName String?
+  status           String             @default("Planned")
+  date             DateTime           @db.Date
+  endDate          DateTime?          @db.Date
+  location         String?
+  clientName       String?
+  clientContact    String?
+  customerId       Int?
+  customer         Customer?          @relation(fields: [customerId], references: [id])
+  leadId           Int?
+  lead             Lead?              @relation(fields: [leadId], references: [id])
+  projectId        Int?
+  project          Project?           @relation(fields: [projectId], references: [id])
+  purpose          String?            @db.Text
+  description      String?            @db.Text
 
   // Minutes of Meeting (MoM)
-  summary                String?            @db.Text
-  clientNeeds            String?            @db.Text
-  productsIntroduced     String?            @db.Text
-  clientFeedback         String?            @db.Text
-  agreements             String?            @db.Text
-  potentialOpportunities String?            @db.Text
-  obstacles              String?            @db.Text
-  conclusion             String?            @db.Text
+  summary                String? @db.Text
+  clientNeeds            String? @db.Text
+  productsIntroduced     String? @db.Text
+  clientFeedback         String? @db.Text
+  agreements             String? @db.Text
+  potentialOpportunities String? @db.Text
+  obstacles              String? @db.Text
+  conclusion             String? @db.Text
 
   // Custom PDF Header & Logo
-  companyHeader          String?
-  logoFileId             Int?
-  documentFileId         Int?
+  companyHeader  String?
+  logoFileId     Int?
+  logoFile       File?   @relation("VisitReport_logoFileId", fields: [logoFileId], references: [id], onDelete: SetNull)
+  documentFileId Int?
+  documentFile   File?   @relation("VisitReport_documentFileId", fields: [documentFileId], references: [id], onDelete: SetNull)
 
   // PIC & Metadata
-  ownerId                Int
-  owner                  User               @relation("VisitOwner", fields: [ownerId], references: [id])
-  createdById            Int
-  createdAt              DateTime           @default(now())
-  updatedAt              DateTime           @updatedAt
+  ownerId     Int
+  owner       User     @relation("VisitOwner", fields: [ownerId], references: [id])
+  createdById Int
+  createdBy   User     @relation("VisitCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  members                VisitMember[]
-  actions                VisitActionItem[]
-  expenses               Expense[]
-  followUps              FollowUp[]
+  members   VisitMember[]
+  actions   VisitActionItem[]
+  expenses  Expense[]
+  followUps FollowUp[]
 
   @@index([status])
   @@index([date])
@@ -1656,6 +2321,7 @@ model VisitActionItem {
   visitReport   VisitReport @relation(fields: [visitReportId], references: [id], onDelete: Cascade)
   task          String      @db.Text
   assigneeId    Int?
+  assignee      User?       @relation("VisitActionAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   dueDate       DateTime?   @db.Date
   status        String      @default("Open")
   notes         String?     @db.Text
@@ -1666,36 +2332,135 @@ model VisitActionItem {
   @@index([assigneeId])
 }
 
+// ─────────────────────────────── Laporan Maintenance ───────────────────────────────
+
+model MaintenanceReport {
+  id              Int       @id @default(autoincrement())
+  number          String    @unique
+  title           String
+  maintenanceType String    @default("Preventive")
+  status          String    @default("Scheduled")
+  startDate       DateTime  @db.Date
+  endDate         DateTime? @db.Date
+  location        String?
+  clientName      String?
+  clientContact   String?
+  customerId      Int?
+  customer        Customer? @relation(fields: [customerId], references: [id])
+  leadId          Int?
+  lead            Lead?     @relation(fields: [leadId], references: [id])
+  projectId       Int?
+  project         Project?  @relation(fields: [projectId], references: [id])
+  purpose         String?   @db.Text
+  description     String?   @db.Text
+
+  // Technical findings & actions
+  findings        String? @db.Text
+  actionsTaken    String? @db.Text
+  recommendations String? @db.Text
+  conclusion      String? @db.Text
+
+  // Custom PDF Header & Logo / Document
+  companyHeader  String?
+  logoFileId     Int?
+  logoFile       File?   @relation("MaintenanceReport_logoFileId", fields: [logoFileId], references: [id], onDelete: SetNull)
+  documentFileId Int?
+  documentFile   File?   @relation("MaintenanceReport_documentFileId", fields: [documentFileId], references: [id], onDelete: SetNull)
+
+  // PIC & Creator
+  ownerId     Int
+  owner       User     @relation("MaintenanceOwner", fields: [ownerId], references: [id])
+  createdById Int
+  createdBy   User     @relation("MaintenanceCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  members        MaintenanceMember[]
+  actions        MaintenanceActionItem[]
+  expenses       Expense[]
+  followUps      FollowUp[]
+  fixedAssetRefs FaAssetMaintenanceRef[]
+
+  @@index([status])
+  @@index([startDate])
+  @@index([ownerId])
+  @@index([projectId])
+  @@index([customerId])
+  @@index([leadId])
+}
+
+model MaintenanceMember {
+  id                  Int               @id @default(autoincrement())
+  maintenanceReportId Int
+  maintenanceReport   MaintenanceReport @relation(fields: [maintenanceReportId], references: [id], onDelete: Cascade)
+  userId              Int
+  user                User              @relation(fields: [userId], references: [id])
+
+  @@unique([maintenanceReportId, userId])
+  @@index([maintenanceReportId])
+  @@index([userId])
+}
+
+model MaintenanceActionItem {
+  id                  Int               @id @default(autoincrement())
+  maintenanceReportId Int
+  maintenanceReport   MaintenanceReport @relation(fields: [maintenanceReportId], references: [id], onDelete: Cascade)
+  task                String            @db.Text
+  assigneeId          Int?
+  assignee            User?             @relation("MaintenanceActionAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  dueDate             DateTime?         @db.Date
+  status              String            @default("Open")
+  notes               String?           @db.Text
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  @@index([maintenanceReportId])
+  @@index([assigneeId])
+}
+
 // ─────────────────────────────── Kalender Kerja ───────────────────────────────
 model CalendarEvent {
-  id              Int      @id @default(autoincrement())
-  number          String   @unique
-  title           String
-  description     String?  @db.Text
-  category        String   @default("MEETING")
-  status          String   @default("NOT_STARTED")
-  priority        String   @default("MEDIUM")
-  startDate       DateTime
-  endDate         DateTime?
-  isAllDay        Boolean  @default(false)
-  recurrence      String   @default("NONE")
-  recurrenceUntil DateTime?
-  reminderMinutes Int?
-  lastRemindedAt  DateTime?
-  completionNote  String?  @db.Text
-  creatorId       Int
-  creator         User     @relation("CalendarCreator", fields: [creatorId], references: [id])
-  assigneeId      Int?
-  assignee        User?    @relation("CalendarAssignee", fields: [assigneeId], references: [id])
+  id                Int         @id @default(autoincrement())
+  number            String      @unique
+  title             String
+  description       String?     @db.Text
+  category          String      @default("MEETING")
+  status            String      @default("NOT_STARTED")
+  priority          String      @default("MEDIUM")
+  startDate         DateTime
+  endDate           DateTime?
+  isAllDay          Boolean     @default(false)
+  recurrence        String      @default("NONE")
+  recurrenceUntil   DateTime?
+  reminderMinutes   Int?
+  lastRemindedAt    DateTime?
+  completionNote    String?     @db.Text
+  creatorId         Int
+  creator           User        @relation("CalendarCreator", fields: [creatorId], references: [id])
+  assigneeId        Int?
+  assignee          User?       @relation("CalendarAssignee", fields: [assigneeId], references: [id])
   customerId        Int?
+  customer          Customer?   @relation("CalendarCustomer", fields: [customerId], references: [id], onDelete: SetNull)
   projectId         Int?
+  project           Project?    @relation("CalendarProject", fields: [projectId], references: [id], onDelete: SetNull)
   leadId            Int?
+  lead              Lead?       @relation("CalendarLead", fields: [leadId], references: [id], onDelete: SetNull)
   invoiceId         Int?
+  invoice           InvoiceOut? @relation("CalendarInvoice", fields: [invoiceId], references: [id], onDelete: SetNull)
   supplierId        Int?
-  excludedDates     String?   @db.Text
+  supplier          Supplier?   @relation("CalendarSupplier", fields: [supplierId], references: [id], onDelete: SetNull)
+  excludedDates     String?     @db.Text
   overdueNotifiedAt DateTime?
-  createdAt         DateTime  @default(now())
-  updatedAt       DateTime @updatedAt
+  location          String?     @db.Text
+  companyName       String?
+  contactPerson     String?
+  notifyWhatsapp     Boolean     @default(false)
+  whatsappTargetType String      @default("GROUP")
+  whatsappGroupJid   String?
+  whatsappPhone      String?
+  waRemindedAt       DateTime?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
 
   attendees CalendarAttendee[]
 
@@ -1716,7 +2481,18 @@ model CalendarAttendee {
   @@index([userId])
 }
 
-// ─────────────────────────────── Bagan Akun (COA) ───────────────────────────────
+// ─────────────────────────────── Bagan Akun (COA) & Akuntansi ───────────────────────────────
+enum JournalStatus {
+  POSTED
+  REVERSED
+}
+
+enum PeriodStatus {
+  OPEN
+  REQUESTED_CLOSE
+  CLOSED
+}
+
 model CoaAccount {
   id            Int          @id @default(autoincrement())
   code          String       @unique
@@ -1727,11 +2503,2044 @@ model CoaAccount {
   parentCode    String?
   parent        CoaAccount?  @relation("CoaHierarchy", fields: [parentCode], references: [code], onDelete: SetNull)
   children      CoaAccount[] @relation("CoaHierarchy")
+  isPostable    Boolean      @default(true)
+  isCash        Boolean      @default(false)
+  isSystem      Boolean      @default(false)
   status        String       @default("AKTIF")
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
+
+  lines    JournalLine[]
+  mappings AccountMapping[]
 
   @@index([parentCode])
   @@index([category])
 }
 
+model JournalEntry {
+  id           Int              @id @default(autoincrement())
+  number       String           @unique
+  date         DateTime         @db.Date
+  source       String
+  sourceType   String?
+  sourceId     Int?
+  event        String?
+  version      Int              @default(1)
+  memo         String           @db.Text
+  refNo        String?
+  projectId    Int?
+  status       JournalStatus    @default(POSTED)
+  reversalOfId Int?             @unique
+  reversalOf   JournalEntry?    @relation("JournalReversal", fields: [reversalOfId], references: [id])
+  reversedBy   JournalEntry?    @relation("JournalReversal")
+  periodId     Int
+  period       AccountingPeriod @relation(fields: [periodId], references: [id])
+  createdById  Int?
+  createdAt    DateTime         @default(now())
+
+  lines JournalLine[]
+
+  @@unique([sourceType, sourceId, event, version])
+  @@index([date])
+  @@index([source])
+  @@index([status])
+  @@index([projectId])
+  @@index([periodId])
+}
+
+model JournalLine {
+  id          Int          @id @default(autoincrement())
+  entryId     Int
+  entry       JournalEntry @relation(fields: [entryId], references: [id], onDelete: Restrict)
+  lineNo      Int
+  accountCode String
+  account     CoaAccount   @relation(fields: [accountCode], references: [code])
+  debit       Decimal      @default(0) @db.Decimal(18, 2)
+  credit      Decimal      @default(0) @db.Decimal(18, 2)
+  memo        String?
+  projectId   Int?
+  partyType   String?
+  partyId     Int?
+
+  @@index([entryId])
+  @@index([accountCode])
+  @@index([projectId])
+  @@index([partyType, partyId])
+}
+
+model AccountingPeriod {
+  id            Int            @id @default(autoincrement())
+  year          Int
+  month         Int
+  status        PeriodStatus   @default(OPEN)
+  requestedAt   DateTime?
+  requestedById Int?
+  closedAt      DateTime?
+  closedById    Int?
+  reopenedAt    DateTime?
+  reopenedById  Int?
+  note          String?
+  reopenReason  String?
+  entries       JournalEntry[]
+
+  @@unique([year, month])
+}
+
+model FiscalYear {
+  year           Int          @id
+  status         PeriodStatus @default(OPEN)
+  closingEntryId Int?         @unique
+  closedAt       DateTime?
+  closedById     Int?
+  reopenedAt     DateTime?
+  reopenedById   Int?
+  reopenReason   String?
+}
+
+model AccountMapping {
+  key         String     @id
+  accountCode String
+  account     CoaAccount @relation(fields: [accountCode], references: [code])
+  updatedAt   DateTime   @updatedAt
+}
+
+// ─────────────────────────────── Subscription Management ───────────────────────────────
+
+model SubCategory {
+  id                  Int      @id @default(autoincrement())
+  code                String   @unique
+  name                String
+  subcategory         String?
+  defaultBillingCycle String   @default("ANNUAL")
+  expenseAccountCode  String   @default("6122")
+  prepaidAccountCode  String   @default("1401")
+  isActive            Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  subscriptions SubSubscription[]
+
+  @@index([isActive])
+  @@map("sub_categories")
+}
+
+model SubProvider {
+  id                    Int      @id @default(autoincrement())
+  code                  String   @unique
+  name                  String
+  website               String?
+  supportEmail          String?
+  supportPhone          String?
+  loginPortalUrl        String?
+  accountRepresentative String?
+  isSeeded              Boolean  @default(false)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  subscriptions SubSubscription[]
+
+  @@index([name])
+  @@map("sub_providers")
+}
+
+model SubSubscription {
+  id                 Int          @id @default(autoincrement())
+  subscriptionCode   String       @unique
+  serviceName        String
+  categoryId         Int
+  category           SubCategory  @relation(fields: [categoryId], references: [id])
+  providerId         Int?
+  provider           SubProvider? @relation(fields: [providerId], references: [id])
+  providerName       String?
+  accountIdentifier  String?
+  serviceUrl         String?
+  subscriptionPlan   String?
+  billingCycle       String       @default("ANNUAL")
+  startDate          DateTime     @db.Date
+  expirationDate     DateTime?    @db.Date
+  nextRenewalDate    DateTime?    @db.Date
+  autoRenewal        Boolean      @default(false)
+  currency           String       @default("IDR")
+  cost               Decimal      @db.Decimal(18, 2)
+  tax                Decimal      @default(0.00) @db.Decimal(18, 2)
+  originalCurrency   String?
+  originalAmount     Decimal?     @db.Decimal(18, 2)
+  exchangeRate       Decimal?     @db.Decimal(18, 4)
+  exchangeRateDate   DateTime?    @db.Date
+  idrEquivalent      Decimal?     @db.Decimal(18, 2)
+  mrc                Decimal      @db.Decimal(18, 2)
+  arc                Decimal      @db.Decimal(18, 2)
+  department         String
+  picUserId          Int?
+  businessPurpose    String       @db.Text
+  status             String       @default("ACTIVE")
+  paymentStatus      String       @default("UNPAID")
+  expenseAccountCode String?
+  prepaidAccountCode String?
+  notes              String?      @db.Text
+  createdById        Int?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  allocations          SubCostAllocation[]
+  renewalHistory       SubRenewalHistory[]
+  priceHistory         SubPriceHistory[]
+  usageRecords         SubUsageRecord[]
+  paymentRecords       SubPaymentRecord[]
+  prepaidSchedules     SubPrepaidSchedule[]
+  billingSchedules     SubBillingSchedule[]
+  cancellationRequests SubCancellationRequest[]
+  documents            SubDocument[]
+  reminderLogs         SubReminderLog[]
+
+  @@index([categoryId])
+  @@index([providerId])
+  @@index([status])
+  @@index([paymentStatus])
+  @@index([nextRenewalDate])
+  @@index([department])
+  @@index([picUserId])
+  @@map("sub_subscriptions")
+}
+
+model SubCostAllocation {
+  id              Int             @id @default(autoincrement())
+  subscriptionId  Int
+  subscription    SubSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  department      String
+  projectId       Int?
+  percentage      Decimal         @db.Decimal(5, 2)
+  allocatedAmount Decimal         @db.Decimal(18, 2)
+  createdAt       DateTime        @default(now())
+
+  @@index([subscriptionId])
+  @@index([department])
+  @@index([projectId])
+  @@map("sub_cost_allocations")
+}
+
+model SubRenewalHistory {
+  id                  Int             @id @default(autoincrement())
+  renewalCode         String          @unique
+  subscriptionId      Int
+  subscription        SubSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  previousPeriodStart DateTime        @db.Date
+  previousPeriodEnd   DateTime        @db.Date
+  newPeriodStart      DateTime        @db.Date
+  newPeriodEnd        DateTime        @db.Date
+  previousCost        Decimal         @db.Decimal(18, 2)
+  renewalCost         Decimal         @db.Decimal(18, 2)
+  invoiceNumber       String?
+  approvalStatus      String          @default("APPROVED")
+  approvedByUserId    Int?
+  approvedAt          DateTime?
+  notes               String?         @db.Text
+  createdById         Int?
+  createdAt           DateTime        @default(now())
+
+  @@index([subscriptionId])
+  @@index([newPeriodStart])
+  @@map("sub_renewal_history")
+}
+
+model SubPriceHistory {
+  id               Int             @id @default(autoincrement())
+  subscriptionId   Int
+  subscription     SubSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  changeType       String
+  previousPlan     String?
+  newPlan          String
+  previousCost     Decimal         @db.Decimal(18, 2)
+  newCost          Decimal         @db.Decimal(18, 2)
+  effectiveDate    DateTime        @db.Date
+  changeReason     String          @db.Text
+  approvedByUserId Int?
+  createdById      Int?
+  createdAt        DateTime        @default(now())
+
+  @@index([subscriptionId])
+  @@index([changeType])
+  @@index([effectiveDate])
+  @@map("sub_price_history")
+}
+
+model SubUsageRecord {
+  id                Int             @id @default(autoincrement())
+  subscriptionId    Int
+  subscription      SubSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  usersCount        Int?
+  licensesCount     Int?
+  storageCapacity   String?
+  serverSpecs       String?
+  utilizationStatus String          @default("OPTIMAL")
+  evaluationNotes   String?         @db.Text
+  lastReviewedDate  DateTime?       @db.Date
+  reviewedByUserId  Int?
+  createdAt         DateTime        @default(now())
+
+  @@index([subscriptionId])
+  @@index([utilizationStatus])
+  @@map("sub_usage_records")
+}
+
+model SubPaymentRecord {
+  id               Int             @id @default(autoincrement())
+  subscriptionId   Int
+  subscription     SubSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  invoiceNumber    String?
+  invoiceDate      DateTime?       @db.Date
+  dueDate          DateTime?       @db.Date
+  paymentDate      DateTime?       @db.Date
+  billingPeriod    String?
+  amount           Decimal         @db.Decimal(18, 2)
+  tax              Decimal         @default(0.00) @db.Decimal(18, 2)
+  currency         String          @default("IDR")
+  paymentStatus    String          @default("PAID")
+  financeJournalId Int?
+  paymentProofUrl  String?         @db.Text
+  notes            String?         @db.Text
+  createdById      Int?
+  createdAt        DateTime        @default(now())
+
+  @@index([subscriptionId])
+  @@index([paymentDate])
+  @@index([paymentStatus])
+  @@map("sub_payment_records")
+}
+
+model SubPrepaidSchedule {
+  id             Int             @id @default(autoincrement())
+  subscriptionId Int
+  subscription   SubSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  periodYear     Int
+  periodMonth    Int
+  allocationDate DateTime        @db.Date
+  amount         Decimal         @db.Decimal(18, 2)
+  isPosted       Boolean         @default(false)
+  journalNumber  String?
+  journalEntryId Int?
+  postedAt       DateTime?
+  postedById     Int?
+  createdAt      DateTime        @default(now())
+
+  @@unique([subscriptionId, periodYear, periodMonth])
+  @@index([periodYear, periodMonth, isPosted])
+  @@map("sub_prepaid_schedules")
+}
+
+model SubBillingSchedule {
+  id             Int             @id @default(autoincrement())
+  subscriptionId Int
+  subscription   SubSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  dueDate        DateTime        @db.Date
+  periodLabel    String?
+  amount         Decimal         @db.Decimal(18, 2)
+  status         String          @default("DRAFT")
+  journalEntryId Int?
+  confirmedAt    DateTime?
+  confirmedById  Int?
+  createdAt      DateTime        @default(now())
+
+  @@unique([subscriptionId, dueDate])
+  @@index([subscriptionId, status])
+  @@map("sub_billing_schedules")
+}
+
+model SubCancellationRequest {
+  id                          Int             @id @default(autoincrement())
+  subscriptionId              Int
+  subscription                SubSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  cancellationCode            String          @unique
+  reason                      String          @db.Text
+  requestedByUserId           Int
+  effectiveCancellationDate   DateTime        @db.Date
+  finalBillingDate            DateTime?       @db.Date
+  isDataBackupConfirmed       Boolean         @default(false)
+  isServiceMigrationConfirmed Boolean         @default(false)
+  isDnsMigrationConfirmed     Boolean         @default(false)
+  isDependencyCheckConfirmed  Boolean         @default(false)
+  isHandoverConfirmed         Boolean         @default(false)
+  isTerminationConfirmed      Boolean         @default(false)
+  approvedByUserId            Int?
+  status                      String          @default("PENDING")
+  notes                       String?         @db.Text
+  approvedAt                  DateTime?
+  executedAt                  DateTime?
+  createdAt                   DateTime        @default(now())
+
+  @@index([subscriptionId])
+  @@index([status])
+  @@map("sub_cancellation_requests")
+}
+
+model SubDocument {
+  id               Int             @id @default(autoincrement())
+  subscriptionId   Int
+  subscription     SubSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  title            String
+  documentType     String
+  fileUrl          String          @db.Text
+  fileSize         Int?
+  mimeType         String?
+  uploadedByUserId Int?
+  createdAt        DateTime        @default(now())
+
+  @@index([subscriptionId])
+  @@index([documentType])
+  @@map("sub_documents")
+}
+
+model SubReminderLog {
+  id              Int             @id @default(autoincrement())
+  subscriptionId  Int
+  subscription    SubSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  reminderType    String
+  recipientUserId Int?
+  message         String          @db.Text
+  channel         String          @default("SYSTEM")
+  sentAt          DateTime        @default(now())
+
+  @@index([subscriptionId, reminderType, sentAt])
+  @@index([sentAt])
+  @@map("sub_reminder_logs")
+}
+
+// ─────────────────────────────── Fixed Asset Management ───────────────────────────────
+
+model FaCategory {
+  id                      Int      @id @default(autoincrement())
+  code                    String   @unique
+  name                    String
+  type                    String   @default("TANGIBLE")
+  defaultUsefulLifeMonths Int      @default(48)
+  depreciationMethod      String   @default("STRAIGHT_LINE")
+  defaultResidualRate     Decimal  @default(0.00) @db.Decimal(5, 2)
+  assetAccountCode        String?
+  accumDepAccountCode     String?
+  depExpenseAccountCode   String?
+  capitalizationThreshold Decimal  @default(0.00) @db.Decimal(18, 2)
+  description             String?  @db.Text
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  assets FaAsset[]
+
+  @@map("fa_categories")
+}
+
+model FaLocation {
+  id          Int      @id @default(autoincrement())
+  code        String   @unique
+  name        String
+  building    String?
+  floor       String?
+  room        String?
+  description String?  @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  assets FaAsset[]
+
+  @@map("fa_locations")
+}
+
+model FaAsset {
+  id                      Int         @id @default(autoincrement())
+  assetCode               String      @unique
+  name                    String
+  categoryId              Int
+  category                FaCategory  @relation(fields: [categoryId], references: [id])
+  type                    String      @default("TANGIBLE")
+  description             String?     @db.Text
+  brand                   String?
+  model                   String?
+  serialNumber            String?
+  acquisitionDate         DateTime    @db.Date
+  inServiceDate           DateTime    @db.Date
+  acquisitionCost         Decimal     @db.Decimal(18, 2)
+  residualValue           Decimal     @default(0.00) @db.Decimal(18, 2)
+  usefulLifeMonths        Int         @default(48)
+  depreciationMethod      String      @default("STRAIGHT_LINE")
+  accumulatedDepreciation Decimal     @default(0.00) @db.Decimal(18, 2)
+  bookValue               Decimal     @db.Decimal(18, 2)
+  locationId              Int?
+  location                FaLocation? @relation(fields: [locationId], references: [id])
+  department              String?
+  assignedUserId          Int?
+  assignedUser            User?       @relation("FaAssetAssignedUser", fields: [assignedUserId], references: [id])
+  warrantyExpiry          DateTime?   @db.Date
+  condition               String      @default("GOOD")
+  status                  String      @default("REGISTERED")
+  photoUrl                String?     @db.Text
+  documentUrl             String?     @db.Text
+  qrCodeKey               String?     @unique
+  acquisitionSource       String      @default("DIRECT_PURCHASE")
+  receivingId             Int?
+  purchaseRequestId       Int?
+  customFields            String?     @db.Text
+  createdById             Int?
+  createdAt               DateTime    @default(now())
+  updatedAt               DateTime    @updatedAt
+
+  assignments           FaAssetAssignment[]
+  transfers             FaAssetTransfer[]
+  depreciationSchedules FaDepreciationSchedule[]
+  amortizationSchedules FaAmortizationSchedule[]
+  disposals             FaAssetDisposal[]
+  auditItems            FaAssetAuditItem[]
+  documents             FaAssetDocument[]
+  maintenanceRefs       FaAssetMaintenanceRef[]
+  ledgerEntries         FaAssetLedger[]
+  maintenancePlanAssets MaintPlanAsset[]
+  maintenanceSchedules  MaintSchedule[]
+  maintenanceRequests   MaintRequest[]
+  maintenanceWorkOrders MaintWorkOrder[]
+  maintenanceHistories  MaintHistory[]
+  maintenanceDowntimes  MaintDowntime[]
+
+  @@index([categoryId])
+  @@index([locationId])
+  @@index([assignedUserId])
+  @@index([status])
+  @@map("fa_assets")
+}
+
+model FaAcquisition {
+  id            Int       @id @default(autoincrement())
+  code          String    @unique
+  source        String
+  vendorName    String?
+  invoiceNumber String?
+  invoiceDate   DateTime? @db.Date
+  poNumber      String?
+  receivingId   Int?
+  totalCost     Decimal   @db.Decimal(18, 2)
+  notes         String?   @db.Text
+  status        String    @default("COMPLETED")
+  createdById   Int?
+  approvedById  Int?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@map("fa_acquisitions")
+}
+
+model FaAssetAssignment {
+  id                  Int       @id @default(autoincrement())
+  code                String    @unique
+  assetId             Int
+  asset               FaAsset   @relation(fields: [assetId], references: [id])
+  assignedToUserId    Int?
+  assignedToUser      User?     @relation("FaAssignmentUser", fields: [assignedToUserId], references: [id])
+  department          String?
+  locationId          Int?
+  assignmentDate      DateTime  @db.Date
+  conditionAtHandover String    @default("GOOD")
+  handoverDocumentUrl String?   @db.Text
+  notes               String?   @db.Text
+  signedAt            DateTime?
+  approvedById        Int?
+  createdById         Int?
+  status              String    @default("ACTIVE")
+  returnDate          DateTime? @db.Date
+  returnCondition     String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([assetId])
+  @@index([assignedToUserId])
+  @@map("fa_asset_assignments")
+}
+
+model FaAssetTransfer {
+  id             Int      @id @default(autoincrement())
+  code           String   @unique
+  assetId        Int
+  asset          FaAsset  @relation(fields: [assetId], references: [id])
+  fromUserId     Int?
+  toUserId       Int?
+  fromLocationId Int?
+  toLocationId   Int?
+  fromDepartment String?
+  toDepartment   String?
+  transferDate   DateTime @db.Date
+  status         String   @default("APPROVED")
+  reason         String?  @db.Text
+  condition      String   @default("GOOD")
+  approvedById   Int?
+  createdById    Int?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([assetId])
+  @@map("fa_asset_transfers")
+}
+
+model FaDepreciationBook {
+  id                      Int      @id @default(autoincrement())
+  assetId                 Int
+  bookType                String   @default("COMMERCIAL")
+  usefulLifeMonths        Int
+  depreciationMethod      String   @default("STRAIGHT_LINE")
+  salvageValue            Decimal  @default(0.00) @db.Decimal(18, 2)
+  accumulatedDepreciation Decimal  @default(0.00) @db.Decimal(18, 2)
+  currentBookValue        Decimal  @db.Decimal(18, 2)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  @@unique([assetId, bookType])
+  @@map("fa_depreciation_books")
+}
+
+model FaDepreciationSchedule {
+  id                      Int       @id @default(autoincrement())
+  assetId                 Int
+  asset                   FaAsset   @relation(fields: [assetId], references: [id])
+  periodYear              Int
+  periodMonth             Int
+  monthIndex              Int
+  depreciationAmount      Decimal   @db.Decimal(18, 2)
+  accumulatedDepreciation Decimal   @db.Decimal(18, 2)
+  endingBookValue         Decimal   @db.Decimal(18, 2)
+  isPosted                Boolean   @default(false)
+  journalEntryId          Int?
+  postedAt                DateTime?
+  postedById              Int?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  @@unique([assetId, periodYear, periodMonth], name: "fa_dep_sched_asset_period_key")
+  @@index([assetId])
+  @@index([periodYear, periodMonth])
+  @@map("fa_depreciation_schedules")
+}
+
+model FaAmortizationSchedule {
+  id                      Int       @id @default(autoincrement())
+  assetId                 Int
+  asset                   FaAsset   @relation(fields: [assetId], references: [id])
+  periodYear              Int
+  periodMonth             Int
+  monthIndex              Int
+  amortizationAmount      Decimal   @db.Decimal(18, 2)
+  accumulatedAmortization Decimal   @db.Decimal(18, 2)
+  endingBookValue         Decimal   @db.Decimal(18, 2)
+  isPosted                Boolean   @default(false)
+  journalEntryId          Int?
+  postedAt                DateTime?
+  postedById              Int?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  @@unique([assetId, periodYear, periodMonth], name: "fa_amort_sched_asset_period_key")
+  @@index([assetId])
+  @@map("fa_amortization_schedules")
+}
+
+model FaAssetRevaluation {
+  id                Int      @id @default(autoincrement())
+  code              String   @unique
+  assetId           Int
+  revaluationDate   DateTime @db.Date
+  previousBookValue Decimal  @db.Decimal(18, 2)
+  newBookValue      Decimal  @db.Decimal(18, 2)
+  differenceAmount  Decimal  @db.Decimal(18, 2)
+  reason            String   @db.Text
+  approvedById      Int?
+  journalEntryId    Int?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([assetId])
+  @@map("fa_asset_revaluations")
+}
+
+model FaAssetDisposal {
+  id                  Int      @id @default(autoincrement())
+  code                String   @unique
+  assetId             Int
+  asset               FaAsset  @relation(fields: [assetId], references: [id])
+  disposalDate        DateTime @db.Date
+  disposalType        String
+  disposalPrice       Decimal  @default(0.00) @db.Decimal(18, 2)
+  costAtDisposal      Decimal  @db.Decimal(18, 2)
+  accumDepAtDisposal  Decimal  @db.Decimal(18, 2)
+  bookValueAtDisposal Decimal  @db.Decimal(18, 2)
+  gainLossAmount      Decimal  @db.Decimal(18, 2)
+  buyerName           String?
+  reason              String   @db.Text
+  documentUrl         String?  @db.Text
+  journalEntryId      Int?
+  approvedById        Int?
+  createdById         Int?
+  status              String   @default("APPROVED")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([assetId])
+  @@map("fa_asset_disposals")
+}
+
+model FaAssetAudit {
+  id                Int      @id @default(autoincrement())
+  code              String   @unique
+  auditDate         DateTime @db.Date
+  title             String
+  department        String?
+  locationId        Int?
+  status            String   @default("IN_PROGRESS")
+  totalAssets       Int      @default(0)
+  verifiedAssets    Int      @default(0)
+  discrepancyAssets Int      @default(0)
+  notes             String?  @db.Text
+  auditorId         Int?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  items FaAssetAuditItem[]
+
+  @@map("fa_asset_audits")
+}
+
+model FaAssetAuditItem {
+  id                 Int          @id @default(autoincrement())
+  auditId            Int
+  audit              FaAssetAudit @relation(fields: [auditId], references: [id], onDelete: Cascade)
+  assetId            Int
+  asset              FaAsset      @relation(fields: [assetId], references: [id])
+  expectedLocationId Int?
+  actualLocationId   Int?
+  expectedUserId     Int?
+  actualUserId       Int?
+  expectedCondition  String?
+  actualCondition    String?
+  scanStatus         String       @default("PENDING")
+  scannedAt          DateTime?
+  scannedById        Int?
+  notes              String?      @db.Text
+  photoUrl           String?      @db.Text
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  @@index([auditId])
+  @@index([assetId])
+  @@map("fa_asset_audit_items")
+}
+
+model FaAssetDocument {
+  id           Int      @id @default(autoincrement())
+  assetId      Int
+  asset        FaAsset  @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  title        String
+  type         String   @default("DOCUMENT")
+  fileUrl      String   @db.Text
+  fileSize     Int?
+  mimeType     String?
+  uploadedById Int?
+  createdAt    DateTime @default(now())
+
+  @@index([assetId])
+  @@map("fa_asset_documents")
+}
+
+model FaAssetMaintenanceRef {
+  id                  Int                @id @default(autoincrement())
+  assetId             Int
+  asset               FaAsset            @relation(fields: [assetId], references: [id])
+  maintenanceReportId Int?
+  maintenanceReport   MaintenanceReport? @relation(fields: [maintenanceReportId], references: [id])
+  serviceDate         DateTime           @db.Date
+  description         String             @db.Text
+  cost                Decimal            @default(0.00) @db.Decimal(18, 2)
+  isCapitalized       Boolean            @default(false)
+  vendorName          String?
+  nextServiceDate     DateTime?          @db.Date
+  technicianName      String?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  @@index([assetId])
+  @@index([maintenanceReportId])
+  @@map("fa_asset_maintenance_refs")
+}
+
+model FaAssetLedger {
+  id              Int      @id @default(autoincrement())
+  assetId         Int
+  asset           FaAsset  @relation(fields: [assetId], references: [id])
+  transactionDate DateTime @db.Date
+  transactionType String
+  referenceCode   String?
+  debit           Decimal  @default(0.00) @db.Decimal(18, 2)
+  credit          Decimal  @default(0.00) @db.Decimal(18, 2)
+  bookValueAfter  Decimal  @db.Decimal(18, 2)
+  accumDepAfter   Decimal  @db.Decimal(18, 2)
+  journalEntryId  Int?
+  description     String?  @db.Text
+  createdById     Int?
+  createdAt       DateTime @default(now())
+
+  @@index([assetId])
+  @@index([journalEntryId])
+  @@map("fa_asset_ledger")
+}
+
+// ─────────────────────────────── Contract Management ───────────────────────────────
+
+model CtrType {
+  id          Int      @id @default(autoincrement())
+  code        String   @unique
+  name        String
+  description String?
+  isActive    Boolean  @default(true)
+  isSystem    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  contracts       CtrContract[]
+  expirationRules CtrExpirationRule[]
+
+  @@index([isActive])
+  @@map("contract_types")
+}
+
+model CtrContract {
+  id               Int       @id @default(autoincrement())
+  contractNumber   String    @unique
+  officialNumber   String?
+  title            String
+  typeId           Int
+  type             CtrType   @relation(fields: [typeId], references: [id])
+  counterpartyType String    @default("VENDOR")
+  counterpartyId   Int?
+  counterpartyName String
+  effectiveDate    DateTime  @db.Date
+  expirationDate   DateTime  @db.Date
+  renewalDate      DateTime? @db.Date
+  isAutoRenewal    Boolean   @default(false)
+  currency         String    @default("IDR")
+  contractValue    Decimal   @default(0.00) @db.Decimal(18, 2)
+  contractOwnerId  Int?
+  department       String
+  paymentTerms     String?
+  paymentFrequency String    @default("ONE_TIME")
+  status           String    @default("ACTIVE")
+  approvalStatus   String    @default("DRAFT")
+  description      String?   @db.Text
+  createdById      Int?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  parties          CtrParty[]
+  documents        CtrDocument[]
+  services         CtrService[]
+  slas             CtrSla[]
+  terms            CtrTerm[]
+  financial        CtrFinancial?
+  paymentSchedules CtrPaymentSchedule[]
+  renewals         CtrRenewal[]
+  approvals        CtrApproval[]
+  notifications    CtrNotification[]
+  amendments       CtrAmendment[]
+  termination      CtrTermination?
+  relations        CtrRelation[]
+  auditLogs        CtrAuditLog[]
+
+  @@index([typeId])
+  @@index([counterpartyType, counterpartyId])
+  @@index([status])
+  @@index([approvalStatus])
+  @@index([expirationDate])
+  @@index([renewalDate])
+  @@index([department])
+  @@index([contractOwnerId])
+  @@map("contracts")
+}
+
+model CtrParty {
+  id         Int         @id @default(autoincrement())
+  contractId Int
+  contract   CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  partyType  String
+  entityType String      @default("OTHER")
+  entityId   Int?
+  name       String
+  role       String?
+  address    String?     @db.Text
+  picName    String?
+  picEmail   String?
+  picPhone   String?
+  createdAt  DateTime    @default(now())
+
+  @@index([contractId])
+  @@index([entityType, entityId])
+  @@map("contract_parties")
+}
+
+model CtrDocument {
+  id                   Int         @id @default(autoincrement())
+  contractId           Int
+  contract             CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  documentCategory     String
+  documentTitle        String
+  documentNumber       String?
+  isConfidential       Boolean     @default(false)
+  signedDate           DateTime?   @db.Date
+  signedByFirstParty   String?
+  signedBySecondParty  String?
+  currentVersionNumber Int         @default(1)
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+
+  versions CtrDocumentVersion[]
+
+  @@index([contractId])
+  @@index([documentCategory])
+  @@map("contract_documents")
+}
+
+model CtrDocumentVersion {
+  id                  Int         @id @default(autoincrement())
+  documentId          Int
+  document            CtrDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  versionNumber       Int         @default(1)
+  fileId              Int?
+  fileUrl             String      @db.VarChar(500)
+  fileName            String
+  fileSize            Int?
+  mimeType            String?
+  changeSummary       String?     @db.Text
+  isLockedForApproval Boolean     @default(false)
+  uploadedById        Int?
+  createdAt           DateTime    @default(now())
+
+  approvals CtrApproval[]
+
+  @@index([documentId, versionNumber])
+  @@map("contract_document_versions")
+}
+
+model CtrService {
+  id              Int         @id @default(autoincrement())
+  contractId      Int
+  contract        CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  serviceName     String
+  serviceScope    String?     @db.Text
+  servicePeriod   String?
+  serviceLocation String?
+  supportContact  String?
+  serviceFee      Decimal?    @db.Decimal(18, 2)
+  penaltyClause   String?     @db.Text
+  renewalTerms    String?     @db.Text
+  createdAt       DateTime    @default(now())
+
+  slas CtrSla[]
+
+  @@index([contractId])
+  @@map("contract_services")
+}
+
+model CtrSla {
+  id               Int         @id @default(autoincrement())
+  contractId       Int
+  contract         CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  serviceId        Int?
+  service          CtrService? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  indicatorName    String
+  targetMetric     String
+  responseHours    Decimal?    @db.Decimal(6, 2)
+  resolutionHours  Decimal?    @db.Decimal(6, 2)
+  penaltyDetails   String?     @db.Text
+  operationalHours String?     @default("8x5")
+  createdAt        DateTime    @default(now())
+
+  @@index([contractId])
+  @@index([serviceId])
+  @@map("contract_sla")
+}
+
+model CtrTerm {
+  id           Int         @id @default(autoincrement())
+  contractId   Int
+  contract     CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  termType     String
+  clauseNumber String?     @db.VarChar(50)
+  title        String
+  content      String      @db.Text
+  createdAt    DateTime    @default(now())
+
+  @@index([contractId])
+  @@index([termType])
+  @@map("contract_terms")
+}
+
+model CtrFinancial {
+  id                  Int         @id @default(autoincrement())
+  contractId          Int         @unique
+  contract            CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  valueType           String      @default("FIXED")
+  currency            String      @default("IDR")
+  baseAmount          Decimal     @default(0.00) @db.Decimal(18, 2)
+  taxPercentage       Decimal     @default(0.00) @db.Decimal(5, 2)
+  taxAmount           Decimal     @default(0.00) @db.Decimal(18, 2)
+  totalAmount         Decimal     @default(0.00) @db.Decimal(18, 2)
+  downPaymentAmount   Decimal     @default(0.00) @db.Decimal(18, 2)
+  retentionAmount     Decimal     @default(0.00) @db.Decimal(18, 2)
+  retentionPeriodDays Int?
+  penaltyTerms        String?     @db.Text
+  costCenter          String?
+  projectReference    String?
+  notes               String?     @db.Text
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  @@map("contract_financials")
+}
+
+model CtrPaymentSchedule {
+  id               Int         @id @default(autoincrement())
+  contractId       Int
+  contract         CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  scheduleNumber   Int         @default(1)
+  milestoneName    String
+  dueDate          DateTime    @db.Date
+  amount           Decimal     @db.Decimal(18, 2)
+  taxAmount        Decimal     @default(0.00) @db.Decimal(18, 2)
+  totalAmount      Decimal     @db.Decimal(18, 2)
+  paymentStatus    String      @default("PLANNED")
+  invoiceReference String?
+  paidDate         DateTime?   @db.Date
+  notes            String?     @db.Text
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  @@index([contractId])
+  @@index([dueDate])
+  @@index([paymentStatus])
+  @@map("contract_payment_schedules")
+}
+
+model CtrRenewal {
+  id                     Int         @id @default(autoincrement())
+  contractId             Int
+  contract               CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  renewalNumber          Int         @default(1)
+  renewalCode            String      @unique
+  submissionDate         DateTime    @db.Date
+  proposedEffectiveDate  DateTime    @db.Date
+  proposedExpirationDate DateTime    @db.Date
+  previousValue          Decimal     @db.Decimal(18, 2)
+  proposedValue          Decimal     @db.Decimal(18, 2)
+  reason                 String      @db.Text
+  status                 String      @default("PENDING_REVIEW")
+  submittedById          Int?
+  reviewedById           Int?
+  reviewedAt             DateTime?
+  reviewComments         String?     @db.Text
+  draftAddendumDocId     Int?
+  createdAt              DateTime    @default(now())
+  updatedAt              DateTime    @updatedAt
+
+  @@index([contractId])
+  @@index([status])
+  @@map("contract_renewals")
+}
+
+model CtrApproval {
+  id                        Int                 @id @default(autoincrement())
+  contractId                Int
+  contract                  CtrContract         @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  stage                     String
+  sequence                  Int                 @default(1)
+  status                    String              @default("PENDING")
+  approverId                Int?
+  approverRole              String?
+  decisionTimestamp         DateTime?
+  comments                  String?             @db.Text
+  approvedDocumentVersionId Int?
+  approvedDocumentVersion   CtrDocumentVersion? @relation(fields: [approvedDocumentVersionId], references: [id], onDelete: SetNull)
+  createdAt                 DateTime            @default(now())
+
+  @@index([contractId])
+  @@index([status])
+  @@map("contract_approvals")
+}
+
+model CtrExpirationRule {
+  id          Int      @id @default(autoincrement())
+  typeId      Int?
+  type        CtrType? @relation(fields: [typeId], references: [id], onDelete: SetNull)
+  daysOffset  Int
+  label       String
+  targetRole  String?
+  notifyOwner Boolean  @default(true)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  @@index([typeId])
+  @@index([isActive])
+  @@map("contract_expiration_rules")
+}
+
+model CtrNotification {
+  id               Int         @id @default(autoincrement())
+  contractId       Int
+  contract         CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  notificationType String
+  triggerPeriod    String?
+  recipientUserId  Int?
+  channel          String      @default("IN_APP")
+  message          String      @db.Text
+  sentAt           DateTime    @default(now())
+  deliveryStatus   String      @default("DELIVERED")
+  calendarEventId  Int?
+
+  @@index([contractId, notificationType])
+  @@index([sentAt])
+  @@map("contract_notifications")
+}
+
+model CtrAmendment {
+  id                Int         @id @default(autoincrement())
+  contractId        Int
+  contract          CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  amendmentNumber   String
+  amendmentDate     DateTime    @db.Date
+  title             String
+  description       String      @db.Text
+  valueAdjustment   Decimal     @default(0.00) @db.Decimal(18, 2)
+  newEffectiveDate  DateTime?   @db.Date
+  newExpirationDate DateTime?   @db.Date
+  documentId        Int?
+  approvedById      Int?
+  createdAt         DateTime    @default(now())
+
+  @@index([contractId])
+  @@index([amendmentDate])
+  @@map("contract_amendments")
+}
+
+model CtrTermination {
+  id                   Int         @id @default(autoincrement())
+  contractId           Int         @unique
+  contract             CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  terminationDate      DateTime    @db.Date
+  reason               String      @db.Text
+  penaltyAmount        Decimal     @default(0.00) @db.Decimal(18, 2)
+  remainingObligations String?     @db.Text
+  checklistConfirmed   Boolean     @default(false)
+  beritaAcaraDocId     Int?
+  approvedById         Int?
+  status               String      @default("APPROVED")
+  createdAt            DateTime    @default(now())
+
+  @@map("contract_terminations")
+}
+
+model CtrRelation {
+  id            Int         @id @default(autoincrement())
+  contractId    Int
+  contract      CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  relatedModule String
+  relatedId     Int
+  referenceCode String?
+  notes         String?     @db.Text
+  createdAt     DateTime    @default(now())
+
+  @@index([contractId])
+  @@index([relatedModule, relatedId])
+  @@map("contract_relations")
+}
+
+model CtrAuditLog {
+  id           Int         @id @default(autoincrement())
+  contractId   Int
+  contract     CtrContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  action       String
+  userId       Int?
+  userName     String?
+  fieldChanged String?
+  oldValue     String?     @db.Text
+  newValue     String?     @db.Text
+  notes        String?     @db.Text
+  createdAt    DateTime    @default(now())
+
+  @@index([contractId])
+  @@index([createdAt])
+  @@map("contract_audit_logs")
+}
+
+
+
+// ─────────────────────────────── Maintenance Management (EAM / CMMS) ───────────────────────────────
+
+model MaintCategory {
+  id          Int      @id @default(autoincrement())
+  code        String   @unique
+  name        String
+  description String?  @db.Text
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  checklists MaintChecklist[]
+  plans      MaintPlan[]
+
+  @@index([isActive])
+  @@map("maintenance_categories")
+}
+
+model MaintChecklist {
+  id          Int      @id @default(autoincrement())
+  code        String   @unique
+  name        String
+  categoryId  Int
+  category    MaintCategory @relation(fields: [categoryId], references: [id])
+  description String?  @db.Text
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  items MaintChecklistItem[]
+  plans MaintPlan[]
+
+  @@index([categoryId])
+  @@map("maintenance_checklists")
+}
+
+model MaintChecklistItem {
+  id                Int            @id @default(autoincrement())
+  checklistId       Int
+  checklist         MaintChecklist @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  itemText          String
+  standardCondition String?
+  sequence          Int            @default(1)
+  isRequired        Boolean        @default(true)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  workOrderChecklists MaintWorkOrderChecklist[]
+
+  @@index([checklistId])
+  @@map("maintenance_checklist_items")
+}
+
+model MaintVendor {
+  id             Int      @id @default(autoincrement())
+  code           String   @unique
+  name           String
+  contactPerson  String?
+  phone          String?
+  email          String?
+  address        String?  @db.Text
+  specialization String?
+  rating         Decimal? @default(5.0) @db.Decimal(3, 1)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  costs MaintCost[]
+
+  @@index([isActive])
+  @@map("maintenance_vendors")
+}
+
+model MaintPlan {
+  id                Int           @id @default(autoincrement())
+  planNumber        String        @unique
+  title             String
+  categoryId        Int
+  category          MaintCategory @relation(fields: [categoryId], references: [id])
+  method            String        @default("CALENDAR_BASED")
+  intervalValue     Int           @default(1)
+  intervalUnit      String        @default("MONTHS")
+  checklistId       Int?
+  checklist         MaintChecklist? @relation(fields: [checklistId], references: [id])
+  picUserId         Int?
+  picUser           User?         @relation("MaintPlanPic", fields: [picUserId], references: [id])
+  autoGenerate      Boolean       @default(true)
+  generationHorizon String        @default("NEXT_CYCLE")
+  reminderLeadDays  String        @default("7,3,1")
+  description       String?       @db.Text
+  isActive          Boolean       @default(true)
+  createdById       Int?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  assets    MaintPlanAsset[]
+  schedules MaintSchedule[]
+
+  @@index([categoryId])
+  @@index([checklistId])
+  @@index([picUserId])
+  @@index([isActive])
+  @@map("maintenance_plans")
+}
+
+model MaintPlanAsset {
+  id               Int       @id @default(autoincrement())
+  planId           Int
+  plan             MaintPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  assetId          Int
+  asset            FaAsset   @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  lastServiceDate  DateTime? @db.Date
+  lastMeterReading Decimal?  @db.Decimal(18, 2)
+  nextServiceDate  DateTime? @db.Date
+  nextMeterReading Decimal?  @db.Decimal(18, 2)
+  status           String    @default("ACTIVE")
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([planId, assetId])
+  @@index([planId])
+  @@index([assetId])
+  @@map("maintenance_plan_assets")
+}
+
+model MaintSchedule {
+  id                  Int       @id @default(autoincrement())
+  scheduleNumber      String    @unique
+  planId              Int?
+  plan                MaintPlan? @relation(fields: [planId], references: [id])
+  assetId             Int
+  asset               FaAsset   @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  scheduledDate       DateTime  @db.Date
+  scheduledMeter      Decimal?  @db.Decimal(18, 2)
+  maintenanceType     String    @default("PREVENTIVE")
+  priority            String    @default("MEDIUM")
+  assignedUserId      Int?
+  assignedUser        User?     @relation("MaintScheduleAssigned", fields: [assignedUserId], references: [id])
+  status              String    @default("SCHEDULED")
+  rescheduleReason    String?   @db.Text
+  rescheduledFromDate DateTime? @db.Date
+  rescheduledByUserId Int?
+  notes               String?   @db.Text
+  createdById         Int?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  workOrders MaintWorkOrder[]
+
+  @@index([planId])
+  @@index([assetId])
+  @@index([scheduledDate])
+  @@index([status])
+  @@map("maintenance_schedules")
+}
+
+model MaintRequest {
+  id                     Int       @id @default(autoincrement())
+  requestNumber          String    @unique
+  assetId                Int
+  asset                  FaAsset   @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  reporterUserId         Int
+  reporterUser           User      @relation("MaintRequestReporter", fields: [reporterUserId], references: [id])
+  requestDate            DateTime  @db.Date
+  problemDescription     String    @db.Text
+  urgency                String    @default("MEDIUM")
+  initialInspectionNotes String?   @db.Text
+  inspectedByUserId      Int?
+  inspectedByUser        User?     @relation("MaintRequestInspector", fields: [inspectedByUserId], references: [id])
+  inspectedAt            DateTime?
+  status                 String    @default("DRAFT")
+  rejectionReason        String?   @db.Text
+  workOrderId            Int?
+  createdById            Int?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  workOrders  MaintWorkOrder[]
+  attachments MaintAttachment[]
+
+  @@index([assetId])
+  @@index([reporterUserId])
+  @@index([status])
+  @@index([workOrderId])
+  @@map("maintenance_requests")
+}
+
+model MaintWorkOrder {
+  id                       Int       @id @default(autoincrement())
+  workOrderNumber          String    @unique
+  assetId                  Int
+  asset                    FaAsset   @relation(fields: [assetId], references: [id])
+  maintenanceType          String    @default("PREVENTIVE")
+  priority                 String    @default("MEDIUM")
+  problemDescription       String    @db.Text
+  workInstruction          String?   @db.Text
+  assignedToUserId         Int?
+  assignedToUser           User?     @relation("MaintWOAssigned", fields: [assignedToUserId], references: [id])
+  plannedStartDate         DateTime? @db.Date
+  plannedFinishDate        DateTime? @db.Date
+  actualStartDate          DateTime?
+  actualFinishDate         DateTime?
+  totalSparePartCost       Decimal   @default(0.00) @db.Decimal(18, 2)
+  totalLaborCost           Decimal   @default(0.00) @db.Decimal(18, 2)
+  totalExternalServiceCost Decimal   @default(0.00) @db.Decimal(18, 2)
+  totalTransportationCost  Decimal   @default(0.00) @db.Decimal(18, 2)
+  totalOtherCost           Decimal   @default(0.00) @db.Decimal(18, 2)
+  totalCost                Decimal   @default(0.00) @db.Decimal(18, 2)
+  isCapitalized            Boolean   @default(false)
+  capitalizationStatus     String?   @default("NONE")
+  workResult               String?   @db.Text
+  rootCause                String?   @db.Text
+  correctiveAction         String?   @db.Text
+  verificationNotes        String?   @db.Text
+  verifiedByUserId         Int?
+  verifiedByUser           User?     @relation("MaintWOVerifier", fields: [verifiedByUserId], references: [id])
+  verifiedAt               DateTime?
+  closedByUserId           Int?
+  closedByUser             User?     @relation("MaintWOCloser", fields: [closedByUserId], references: [id])
+  closedAt                 DateTime?
+  status                   String    @default("DRAFT")
+  requestId                Int?
+  request                  MaintRequest?  @relation(fields: [requestId], references: [id])
+  scheduleId               Int?
+  schedule                 MaintSchedule? @relation(fields: [scheduleId], references: [id])
+  createdById              Int?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+
+  tasks       MaintWorkOrderTask[]
+  checklists  MaintWorkOrderChecklist[]
+  materials   MaintMaterial[]
+  labor       MaintLabor[]
+  costs       MaintCost[]
+  histories   MaintHistory[]
+  downtimes   MaintDowntime[]
+  attachments MaintAttachment[]
+
+  @@index([assetId])
+  @@index([assignedToUserId])
+  @@index([status])
+  @@index([maintenanceType])
+  @@index([priority])
+  @@index([requestId])
+  @@index([scheduleId])
+  @@map("maintenance_work_orders")
+}
+
+model MaintWorkOrderTask {
+  id                Int            @id @default(autoincrement())
+  workOrderId       Int
+  workOrder         MaintWorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  taskName          String
+  instruction       String?        @db.Text
+  sequence          Int            @default(1)
+  isCompleted       Boolean        @default(false)
+  completedAt       DateTime?
+  completedByUserId Int?
+  notes             String?        @db.Text
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  @@index([workOrderId])
+  @@map("maintenance_work_order_tasks")
+}
+
+model MaintWorkOrderChecklist {
+  id              Int                 @id @default(autoincrement())
+  workOrderId     Int
+  workOrder       MaintWorkOrder      @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  checklistItemId Int?
+  checklistItem   MaintChecklistItem? @relation(fields: [checklistItemId], references: [id])
+  itemText        String
+  conditionBefore String?
+  conditionAfter  String?
+  status          String              @default("PASS")
+  notes           String?             @db.Text
+  checkedByUserId Int?
+  checkedAt       DateTime?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@index([workOrderId])
+  @@index([checklistItemId])
+  @@map("maintenance_work_order_checklists")
+}
+
+model MaintMaterial {
+  id                Int            @id @default(autoincrement())
+  workOrderId       Int
+  workOrder         MaintWorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  productId         Int?
+  product           Product?       @relation(fields: [productId], references: [id])
+  sparePartName     String
+  partNumber        String?
+  quantity          Decimal        @default(1.00) @db.Decimal(12, 2)
+  unit              String         @default("PCS")
+  unitCost          Decimal        @default(0.0000) @db.Decimal(18, 4)
+  totalCost         Decimal        @default(0.00) @db.Decimal(18, 2)
+  source            String         @default("WAREHOUSE")
+  warehouseId       Int?
+  stockMovementId   Int?
+  purchaseRequestId Int?
+  status            String         @default("REQUESTED")
+  notes             String?        @db.Text
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  @@index([workOrderId])
+  @@index([productId])
+  @@map("maintenance_materials")
+}
+
+model MaintLabor {
+  id               Int            @id @default(autoincrement())
+  workOrderId      Int
+  workOrder        MaintWorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  technicianUserId Int?
+  technicianUser   User?          @relation("MaintLaborTechnician", fields: [technicianUserId], references: [id])
+  technicianName   String
+  hoursSpent       Decimal        @default(0.00) @db.Decimal(8, 2)
+  hourlyRate       Decimal        @default(0.00) @db.Decimal(18, 2)
+  laborCost        Decimal        @default(0.00) @db.Decimal(18, 2)
+  workDescription  String?        @db.Text
+  loggedDate       DateTime?      @db.Date
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([workOrderId])
+  @@index([technicianUserId])
+  @@map("maintenance_labor")
+}
+
+model MaintCost {
+  id                    Int            @id @default(autoincrement())
+  workOrderId           Int
+  workOrder             MaintWorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  costComponent         String
+  description           String
+  amount                Decimal        @default(0.00) @db.Decimal(18, 2)
+  sourceTransactionType String         @default("MANUAL")
+  sourceTransactionRef  String?
+  journalId             Int?
+  isCapitalized         Boolean        @default(false)
+  coaCode               String?
+  vendorId              Int?
+  vendor                MaintVendor?   @relation(fields: [vendorId], references: [id])
+  incurredDate          DateTime       @db.Date
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  @@index([workOrderId])
+  @@index([costComponent])
+  @@index([vendorId])
+  @@map("maintenance_costs")
+}
+
+model MaintHistory {
+  id                 Int            @id @default(autoincrement())
+  assetId            Int
+  asset              FaAsset        @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  workOrderId        Int?
+  workOrder          MaintWorkOrder? @relation(fields: [workOrderId], references: [id])
+  maintenanceDate    DateTime       @db.Date
+  maintenanceType    String         @default("PREVENTIVE")
+  problemDescription String         @db.Text
+  rootCause          String?        @db.Text
+  correctiveAction   String?        @db.Text
+  sparePartsSummary  String?        @db.Text
+  technicianOrVendor String?
+  totalCost          Decimal        @default(0.00) @db.Decimal(18, 2)
+  assetDowntimeHours Decimal        @default(0.00) @db.Decimal(8, 2)
+  photoBeforeUrl     String?        @db.Text
+  photoAfterUrl      String?        @db.Text
+  finalAssetStatus   String         @default("GOOD")
+  createdAt          DateTime       @default(now())
+
+  @@index([assetId])
+  @@index([workOrderId])
+  @@index([maintenanceDate])
+  @@map("maintenance_history")
+}
+
+model MaintDowntime {
+  id                Int            @id @default(autoincrement())
+  assetId           Int
+  asset             FaAsset        @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  workOrderId       Int?
+  workOrder         MaintWorkOrder? @relation(fields: [workOrderId], references: [id])
+  downtimeStart     DateTime
+  downtimeEnd       DateTime?
+  durationHours     Decimal        @default(0.00) @db.Decimal(8, 2)
+  cause             String         @db.Text
+  operationalImpact String?        @default("FULL_STOP")
+  status            String         @default("RECORDED")
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  @@index([assetId])
+  @@index([workOrderId])
+  @@map("maintenance_downtime")
+}
+
+model MaintAttachment {
+  id           Int            @id @default(autoincrement())
+  workOrderId  Int?
+  workOrder    MaintWorkOrder? @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  requestId    Int?
+  request      MaintRequest?   @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  fileId       Int?
+  fileUrl      String         @db.Text
+  documentType String         @default("REPORT")
+  title        String
+  notes        String?        @db.Text
+  uploadedById Int?
+  createdAt    DateTime       @default(now())
+
+  @@index([workOrderId])
+  @@index([requestId])
+  @@map("maintenance_attachments")
+}
+
+model MaintApproval {
+  id             Int       @id @default(autoincrement())
+  referenceType  String
+  referenceId    Int
+  approverUserId Int
+  approverUser   User      @relation("MaintApprovalUser", fields: [approverUserId], references: [id])
+  status         String    @default("PENDING")
+  notes          String?   @db.Text
+  actedAt        DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([referenceType, referenceId])
+  @@index([approverUserId])
+  @@map("maintenance_approvals")
+}
+
+model MaintNotification {
+  id              Int      @id @default(autoincrement())
+  recipientUserId Int
+  recipientUser   User     @relation("MaintNotificationRecipient", fields: [recipientUserId], references: [id])
+  notificationType String
+  title           String
+  message         String   @db.Text
+  referenceType   String?
+  referenceId     Int?
+  isRead          Boolean  @default(false)
+  sentAt          DateTime @default(now())
+
+  @@index([recipientUserId])
+  @@index([isRead])
+  @@map("maintenance_notifications")
+}
+
+
+// ════════════════════════════════════════════════════════════════════
+// FILE MANAGEMENT (PRD: Core Document & Storage Service)
+// ════════════════════════════════════════════════════════════════════
+
+model FileCategory {
+  id                Int      @id @default(autoincrement())
+  code              String   @unique @db.VarChar(60)
+  name              String   @db.VarChar(120)
+  allowedExtensions Json?
+  maxFileSize       Int?
+  isConfidential    Boolean  @default(false)
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+
+  files File[]
+
+  @@map("file_categories")
+}
+
+model FileVersion {
+  id              Int      @id @default(autoincrement())
+  fileId          Int
+  file            File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  versionNumber   Int
+  fileName        String   @db.VarChar(255)
+  fileSize        Int
+  mimeType        String   @db.VarChar(120)
+  checksumSha256  String?  @db.VarChar(64)
+  createdById     Int?
+  createdAt       DateTime @default(now())
+  changeNotes     String?  @db.Text
+  status          String   @default("CURRENT") @db.VarChar(24)
+
+  locations FileStorageLocation[]
+
+  @@unique([fileId, versionNumber])
+  @@index([fileId])
+  @@map("file_versions")
+}
+
+model FileStorageProvider {
+  id           Int       @id @default(autoincrement())
+  name         String    @unique @db.VarChar(120)
+  type         String    @db.VarChar(24)
+  adapterCode  String    @db.VarChar(40)
+  config       Json
+  secretEnc    String?   @db.Text
+  source       String    @default("DB") @db.VarChar(8)
+  status       String    @default("ACTIVE") @db.VarChar(16)
+  isDefault    Boolean   @default(false)
+  needsReauth  Boolean   @default(false)
+  lastOkAt     DateTime?
+  lastError    String?   @db.Text
+  uploadOk     Int       @default(0)
+  uploadFail   Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @default(now()) @updatedAt
+
+  locations  FileStorageLocation[]
+  driveFiles DriveFile[]
+
+  @@map("file_storage_providers")
+}
+
+model FileStorageLocation {
+  id                 Int       @id @default(autoincrement())
+  fileId             Int
+  file               File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  versionId          Int
+  version            FileVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  providerId         Int
+  provider           FileStorageProvider @relation(fields: [providerId], references: [id])
+  storageKey         String    @db.VarChar(700)
+  externalFileId     String?   @db.VarChar(255)
+  isPrimary          Boolean   @default(false)
+  replicaStatus      String    @default("PRIMARY") @db.VarChar(20)
+  verificationStatus String    @default("VERIFIED") @db.VarChar(20)
+  lastVerifiedAt     DateTime?
+  createdAt          DateTime  @default(now())
+
+  @@index([fileId])
+  @@index([versionId])
+  @@index([providerId, replicaStatus])
+  @@map("file_storage_locations")
+}
+
+model FileRelation {
+  id           Int      @id @default(autoincrement())
+  fileId       Int
+  file         File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  moduleCode   String   @db.VarChar(40)
+  entityType   String   @db.VarChar(60)
+  entityId     String   @db.VarChar(100)
+  relationType String   @default("ATTACHMENT") @db.VarChar(40)
+  createdById  Int?
+  createdAt    DateTime @default(now())
+
+  @@unique([fileId, moduleCode, entityType, entityId, relationType])
+  @@index([moduleCode, entityType, entityId])
+  @@map("file_relations")
+}
+
+model FileFolder {
+  id        Int      @id @default(autoincrement())
+  parentId  Int?
+  parent    FileFolder? @relation("FileFolderTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children  FileFolder[] @relation("FileFolderTree")
+  name      String   @db.VarChar(160)
+  ownerId   Int?
+  createdAt DateTime @default(now())
+
+  files FileFolderRelation[]
+
+  @@index([parentId])
+  @@map("file_folders")
+}
+
+model FileFolderRelation {
+  id        Int      @id @default(autoincrement())
+  folderId  Int
+  folder    FileFolder @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  fileId    Int
+  file      File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([fileId])
+  @@index([folderId])
+  @@map("file_folder_relations")
+}
+
+model FileTag {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique @db.VarChar(80)
+  createdAt DateTime @default(now())
+
+  files FileTagRelation[]
+
+  @@map("file_tags")
+}
+
+model FileTagRelation {
+  id     Int     @id @default(autoincrement())
+  fileId Int
+  file   File    @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  tagId  Int
+  tag    FileTag @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@unique([fileId, tagId])
+  @@index([tagId])
+  @@map("file_tag_relations")
+}
+
+model FilePermission {
+  id            Int      @id @default(autoincrement())
+  fileId        Int
+  file          File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  principalType String   @db.VarChar(16)
+  principalId   String   @db.VarChar(64)
+  permission    String   @db.VarChar(16)
+  grantedById   Int?
+  createdAt     DateTime @default(now())
+
+  @@unique([fileId, principalType, principalId, permission])
+  @@index([principalType, principalId])
+  @@map("file_permissions")
+}
+
+model FileShare {
+  id           Int       @id @default(autoincrement())
+  fileId       Int
+  file         File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  tokenHash    String    @unique @db.VarChar(64)
+  permission   String    @default("VIEW") @db.VarChar(16)
+  expiresAt    DateTime
+  passwordHash String?   @db.VarChar(100)
+  oneTime      Boolean   @default(false)
+  usedAt       DateTime?
+  revokedAt    DateTime?
+  createdById  Int?
+  createdAt    DateTime  @default(now())
+
+  logs FileShareAccessLog[]
+
+  @@index([fileId])
+  @@map("file_shares")
+}
+
+model FileShareAccessLog {
+  id        Int      @id @default(autoincrement())
+  shareId   Int
+  share     FileShare @relation(fields: [shareId], references: [id], onDelete: Cascade)
+  ip        String?  @db.VarChar(64)
+  userAgent String?  @db.Text
+  success   Boolean
+  reason    String?  @db.VarChar(120)
+  createdAt DateTime @default(now())
+
+  @@index([shareId])
+  @@map("file_share_access_logs")
+}
+
+model FileAuditLog {
+  id        Int      @id @default(autoincrement())
+  fileId    Int?
+  versionId Int?
+  userId    Int?
+  action    String   @db.VarChar(40)
+  ip        String?  @db.VarChar(64)
+  userAgent String?  @db.Text
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([fileId])
+  @@index([action, createdAt])
+  @@index([createdAt])
+  @@map("file_audit_logs")
+}
+
+model FileMigrationJob {
+  id               Int       @id @default(autoincrement())
+  sourceProviderId Int
+  targetProviderId Int
+  mode             String    @default("MANUAL") @db.VarChar(12)
+  scheduleId       Int?
+  olderThanDays    Int?
+  status           String    @default("PENDING") @db.VarChar(24)
+  totalFiles       Int       @default(0)
+  processedFiles   Int       @default(0)
+  failedFiles      Int       @default(0)
+  cleanedFiles     Int       @default(0)
+  error            String?   @db.Text
+  startedAt        DateTime?
+  completedAt      DateTime?
+  createdById      Int?
+  createdAt        DateTime  @default(now())
+
+  items FileMigrationItem[]
+
+  @@index([status])
+  @@map("file_migration_jobs")
+}
+
+model FileMigrationItem {
+  id               Int      @id @default(autoincrement())
+  jobId            Int
+  job              FileMigrationJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  fileId           Int
+  versionId        Int
+  status           String   @default("PENDING") @db.VarChar(16)
+  attempts         Int      @default(0)
+  error            String?  @db.Text
+  checksum         String?  @db.VarChar(64)
+  sourceLocationId Int?
+  targetLocationId Int?
+  updatedAt        DateTime @default(now()) @updatedAt
+
+  @@unique([jobId, fileId, versionId])
+  @@index([jobId, status])
+  @@map("file_migration_items")
+}
+
+model FileMigrationSchedule {
+  id               Int       @id @default(autoincrement())
+  name             String?   @db.VarChar(120)
+  sourceProviderId Int
+  targetProviderId Int
+  everyDays        Int
+  runAtTime        String    @default("02:00") @db.VarChar(5)
+  olderThanDays    Int?
+  enabled          Boolean   @default(true)
+  lastRunAt        DateTime?
+  nextRunAt        DateTime?
+  createdById      Int?
+  createdAt        DateTime  @default(now())
+
+  @@index([enabled, nextRunAt])
+  @@map("file_migration_schedules")
+}
+
+// ============================================================================
+// GENERAL FILE MANAGEMENT / COMPANY SHARED DRIVE (Terpisah dari Dokumen ERP)
+// ============================================================================
+
+model DriveFolder {
+  id           Int       @id @default(autoincrement())
+  parentId     Int?
+  parent       DriveFolder?  @relation("DriveFolderTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children     DriveFolder[] @relation("DriveFolderTree")
+  name         String    @db.VarChar(180)
+  description  String?   @db.Text
+  color        String?   @db.VarChar(20)
+  isRestricted Boolean   @default(false)
+  createdById  Int?
+  createdBy    User?     @relation("DriveFolderCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  deletedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @default(now()) @updatedAt
+
+  files       DriveFile[]
+  permissions DrivePermission[]
+
+  @@index([parentId, deletedAt])
+  @@index([name])
+  @@map("drive_folders")
+}
+
+model DriveFile {
+  id             Int       @id @default(autoincrement())
+  folderId       Int?
+  folder         DriveFolder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  name           String    @db.VarChar(255)
+  originalName   String    @db.VarChar(255)
+  extension      String?   @db.VarChar(32)
+  mimeType       String    @db.VarChar(160)
+  size           Int
+  storageKey     String    @db.VarChar(700)
+  providerId     Int?
+  provider       FileStorageProvider? @relation(fields: [providerId], references: [id], onDelete: SetNull)
+  checksumSha256 String?   @db.VarChar(64)
+  description    String?   @db.Text
+  uploadedById   Int?
+  uploader       User?     @relation("DriveFileUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  permissions DrivePermission[]
+
+  @@index([folderId, deletedAt])
+  @@index([name])
+  @@index([extension])
+  @@index([providerId])
+  @@map("drive_files")
+}
+
+model DrivePermission {
+  id            Int       @id @default(autoincrement())
+  folderId      Int?
+  folder        DriveFolder? @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  fileId        Int?
+  file          DriveFile?   @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  principalType String    @db.VarChar(16) // USER | ROLE
+  principalId   String    @db.VarChar(64)
+  canView       Boolean   @default(true)
+  canUpload     Boolean   @default(false)
+  canDownload   Boolean   @default(true)
+  canEdit       Boolean   @default(false)
+  canDelete     Boolean   @default(false)
+  grantedById   Int?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
+
+  @@index([folderId, principalType, principalId])
+  @@index([fileId, principalType, principalId])
+  @@map("drive_permissions")
+}
+
+// ─────────────────────────────── AI Assistant (LLM Agent) ───────────────────────────────
+
+model AiChatSession {
+  id                     Int               @id @default(autoincrement())
+  userId                 Int
+  user                   User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title                  String            @db.VarChar(191)
+  summary                String?           @db.LongText
+  compactedUpToMessageId Int?
+  compactedAt            DateTime?
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @default(now()) @updatedAt
+
+  messages       AiChatMessage[]
+  pendingActions AiPendingAction[]
+
+  @@index([userId, updatedAt])
+  @@map("ai_chat_sessions")
+}
+
+model AiChatMessage {
+  id               Int           @id @default(autoincrement())
+  sessionId        Int
+  session          AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  role             String        @db.VarChar(24) // user | assistant
+  content          String        @db.LongText
+  toolsUsedJson    String?       @db.LongText
+  promptTokens     Int?
+  completionTokens Int?
+  totalTokens      Int?
+  modelUsed        String?       @db.VarChar(120)
+  createdAt        DateTime      @default(now())
+
+  @@index([sessionId, createdAt])
+  @@index([createdAt])
+  @@map("ai_chat_messages")
+}
+
+model AiPendingAction {
+  id             Int           @id @default(autoincrement())
+  sessionId      Int
+  session        AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  userId         Int
+  entityType     String        @db.VarChar(48)
+  title          String        @db.VarChar(191)
+  summaryJson    String        @db.LongText
+  payloadJson    String        @db.LongText
+  status         String        @default("PENDING") @db.VarChar(24) // PENDING | CONFIRMED | CANCELLED | FAILED
+  resultEntityId String?       @db.VarChar(64)
+  resultHref     String?       @db.VarChar(191)
+  errorMessage   String?       @db.Text
+  expiresAt      DateTime
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @default(now()) @updatedAt
+
+  @@index([sessionId, status])
+  @@index([userId, status])
+  @@map("ai_pending_actions")
+}

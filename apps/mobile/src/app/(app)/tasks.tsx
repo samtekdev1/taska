@@ -1,36 +1,50 @@
 import * as React from "react";
-import { View, Pressable } from "react-native";
-import { useRouter } from "expo-router";
-import { Check, CheckSquare, Clock, ListChecks } from "lucide-react-native";
-import { Button } from "@/components/ui/button";
-import { Text } from "@/components/ui/text";
-import { PageHeader, Panel, Chip } from "@/components/taska/basics";
-import { StatusBadge } from "@/components/taska/status-badge";
+import { View } from "react-native";
+import { PageHeader, Panel } from "@/components/akuntra/basics";
 import { useApp } from "@/store/app-store";
-import { tanggal, compareDesc } from "@/lib/format";
-
-import { FilterBar } from "@/components/taska/data-table";
+import { compareDesc } from "@/lib/format";
+import { FilterBar } from "@/components/akuntra/data-table";
 import { TaskDetailDialog } from "@/modules/task/task-detail-dialog";
+import { CompleteTaskDialog } from "@/modules/task/complete-task-dialog";
+import {
+  TaskBoardView,
+  TaskViewToggle,
+  taskProgressForStatus,
+  type TaskViewMode,
+} from "@/modules/task/task-board-view";
 import { type Row } from "@/constants/modules";
 
 export default function TasksScreen() {
-  const router = useRouter();
   const { data, user, patchRow, toast } = useApp();
 
   const [q, setQ] = React.useState("");
   const [filterStatus, setFilterStatus] = React.useState("");
+  const [view, setView] = React.useState<TaskViewMode>("kanban");
   const [detailTask, setDetailTask] = React.useState<Row | null>(null);
+  const [completeTask, setCompleteTask] = React.useState<Row | null>(null);
 
   const s = q.trim().toLowerCase();
+  const isManager = ["super_admin", "admin", "bos", "pm"].includes(user?.role?.toLowerCase() || "");
   const tasks = data.tasks
+    .filter((t) => {
+      if (isManager) return true;
+      const userName = (user?.name || "").toLowerCase();
+      const pic = String(t.pic || "").toLowerCase();
+      const assigneeId = (t as any).assigneeId || (t as any).assignee?.id;
+      return (assigneeId && Number(assigneeId) === Number(user?.id)) || (pic && userName && pic.includes(userName));
+    })
     .filter((t) => !filterStatus || t.status === filterStatus)
     .filter((t) => !s || `${t.nama} ${t.project} ${t.pic}`.toLowerCase().includes(s))
     .sort(compareDesc);
 
-  function toggleTask(id: string, currentStatus: string) {
-    const next = currentStatus === "DONE" ? "IN PROGRESS" : "DONE";
-    patchRow("tasks", id, { status: next });
-    toast(`Tugas ditandai ${next}`);
+  async function handleChangeTaskStatus(t: Row, nextStatus: string) {
+    const hasProof = Boolean((t as any).bastFileId || (t as any).proofFileId);
+    if (nextStatus === "DONE" && !hasProof) {
+      setCompleteTask(t);
+      return;
+    }
+    await patchRow("tasks", t.id, { status: nextStatus, progres: taskProgressForStatus(nextStatus) });
+    toast(`Status tugas diubah ke ${nextStatus}`);
   }
 
   return (
@@ -38,61 +52,57 @@ export default function TasksScreen() {
       <PageHeader
         title="Daftar Tugas (Tasks)"
         subtitle="Pelacakan progres pekerjaan teknis dan software engineering"
+        action={
+          <TaskViewToggle
+            view={view}
+            onView={(next) => {
+              setView(next);
+              if (next === "kanban") setFilterStatus("");
+            }}
+          />
+        }
       />
 
       <FilterBar
         search={q}
         onSearch={setQ}
-        placeholder="Cari tugas, project, atau PIC..."
-        statuses={["TODO", "IN PROGRESS", "PENDING", "TESTED", "DONE", "REJECTED", "BLOCKED"]}
-        status={filterStatus}
-        onStatus={setFilterStatus}
+        placeholder="Cari tugas, proyek, atau PIC..."
+        statuses={view === "daftar" ? ["TODO", "IN PROGRESS", "PENDING", "TESTED", "DONE", "REJECTED", "BLOCKED"] : undefined}
+        status={view === "daftar" ? filterStatus : undefined}
+        onStatus={view === "daftar" ? setFilterStatus : undefined}
       />
 
-      <Panel title={`Tugas Terbuka (${tasks.length})`}>
-        <View className="gap-2">
-          {tasks.map((t) => (
-            <View
-              key={t.id}
-              className={`border-border border-b py-3 last:border-b-0 ${
-                t.parent ? "ml-6 pl-3 border-l-2 border-primary/40" : ""
-              }`}
-            >
-              <View className="flex-row items-center justify-between">
-                <View className="flex-1 pr-3">
-                  <Text className="text-sm font-semibold">{t.nama}</Text>
-                  {t.deskripsi ? (
-                    <Text className="text-muted-foreground text-xs mt-0.5" numberOfLines={2}>
-                      {t.deskripsi}
-                    </Text>
-                  ) : null}
-                  <Text className="text-text-secondary text-xs mt-1">
-                    Project: {t.project} · PIC: {t.pic} · Tenggat: {tanggal(t.tenggat)}
-                  </Text>
-                </View>
-                <View className="flex-row items-center gap-2">
-                  <StatusBadge status={t.status} />
-                  <Button variant="outline" size="sm" onPress={() => setDetailTask(t)}>
-                    <Text className="text-xs">Detail / Edit</Text>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onPress={() => toggleTask(t.id, t.status)}
-                  >
-                    <Text className="text-xs">{t.status === "DONE" ? "Buka lagi" : "Tandai selesai"}</Text>
-                  </Button>
-                </View>
-              </View>
-            </View>
-          ))}
-        </View>
-      </Panel>
+      {view === "kanban" ? (
+        <TaskBoardView
+          tasks={tasks}
+          view="kanban"
+          showProject
+          onSelectTask={setDetailTask}
+          onChangeStatus={handleChangeTaskStatus}
+          emptyText="Belum ada tugas."
+        />
+      ) : (
+        <Panel title={`Daftar Tugas (${tasks.length})`} subtitle="Ketuk kartu tugas untuk melihat atau mengubah detail">
+          <TaskBoardView
+            tasks={tasks}
+            view="daftar"
+            showProject
+            onSelectTask={setDetailTask}
+            onChangeStatus={handleChangeTaskStatus}
+            emptyText="Belum ada tugas."
+          />
+        </Panel>
+      )}
       <TaskDetailDialog
         task={detailTask ? (data.tasks.find((t) => String(t.id) === String(detailTask.id)) ?? detailTask) : null}
         open={!!detailTask}
         onOpenChange={(v) => !v && setDetailTask(null)}
         onSaved={(updated) => setDetailTask(updated)}
+      />
+      <CompleteTaskDialog
+        task={completeTask ? ((data.tasks ?? []).find((t) => String(t.id) === String(completeTask.id)) ?? completeTask) : null}
+        open={!!completeTask}
+        onOpenChange={(v) => !v && setCompleteTask(null)}
       />
     </View>
   );

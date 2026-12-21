@@ -1,38 +1,49 @@
 import * as React from "react";
-import { View, ScrollView, Pressable } from "react-native";
+import { View, Pressable } from "react-native";
 import { useRouter } from "expo-router";
 import {
   ArrowLeftRight,
+  FileDown,
   Plus,
   RefreshCw,
   Search,
   X,
 } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
-import { BatchSerialRegisterModal } from "@/components/taska/serial-item-picker";
+import { BatchSerialRegisterModal } from "@/components/akuntra/serial-item-picker";
 import { Input } from "@/components/ui/input";
 import { Text } from "@/components/ui/text";
-import { PageHeader, Chip } from "@/components/taska/basics";
-import { StatusBadge } from "@/components/taska/status-badge";
+import { PageHeader, Chip, EmptyState } from "@/components/akuntra/basics";
+import { StatusBadge } from "@/components/akuntra/status-badge";
 import { useApp } from "@/store/app-store";
 import { compareDesc } from "@/lib/format";
-import type { Row } from "@/constants/modules";
+import { hasUserPermission, type Role, type Row } from "@/constants/modules";
 import { colors } from "@/tokens";
+import { useBreakpoint } from "@/hooks/use-breakpoint";
 
 import { STOCK_TABS, type StockTab, type DetailTarget } from "@/modules/stock/types";
 import { StockProductsTab } from "@/modules/stock/components/stock-products-tab";
 import { StockWarehouseTab } from "@/modules/stock/components/stock-warehouse-tab";
 import { StockSerialTab } from "@/modules/stock/components/stock-serial-tab";
 import { StockMovementTab } from "@/modules/stock/components/stock-movement-tab";
+import { StockTransferTab } from "@/modules/stock/components/stock-transfer-tab";
 import { StockReservationTab } from "@/modules/stock/components/stock-reservation-tab";
 import { StockDetailDialog } from "@/modules/stock/components/stock-detail-dialog";
 import { StockTransferDialog } from "@/modules/stock/components/stock-transfer-dialog";
 import { StockReplacementDialog } from "@/modules/stock/components/stock-replacement-dialog";
 import { StockAddItemDialog } from "@/modules/stock/components/stock-add-item-dialog";
+import { StockExportPdfDialog } from "@/modules/stock/components/stock-export-pdf-dialog";
+import { DocumentGeneratorModal } from "@/modules/shared/document-generator-modal";
+import type { DocumentGeneratePayload } from "@/services/api";
 
 export default function StockScreen() {
   const router = useRouter();
-  const { user, data, toast, reload, refreshModule, addRow } = useApp();
+  const { user, companyProfile, data, toast, reload, refreshModule, addRow } = useApp();
+  const [transferDocPayload, setTransferDocPayload] = React.useState<DocumentGeneratePayload | null>(null);
+  const { isMobile } = useBreakpoint();
+
+  const isAllowed = hasUserPermission(user, "stock", "M");
+
   const canManageCatalog = ["super_admin", "admin", "bos", "gudang", "procurement", "finance"].includes(user?.role ?? "");
   const canManageStock = ["super_admin", "admin", "bos", "gudang", "procurement", "finance", "pm", "sales"].includes(user?.role ?? "");
 
@@ -69,6 +80,7 @@ export default function StockScreen() {
   const [replacementDefaultSn, setReplacementDefaultSn] = React.useState("");
   const [batchSnOpen, setBatchSnOpen] = React.useState(false);
   const [batchSnDefaultProductId, setBatchSnDefaultProductId] = React.useState<string>("");
+  const [exportPdfOpen, setExportPdfOpen] = React.useState(false);
   const [selectedDetail, setSelectedDetail] = React.useState<DetailTarget | null>(null);
 
   const activeWarehouse = selectedWarehouse || String(warehouses[0]?.nama ?? "");
@@ -99,14 +111,21 @@ export default function StockScreen() {
   }
 
   const filteredProducts = React.useMemo(() => {
-    let list = !searchQuery.trim()
-      ? products
-      : products.filter(
-          (p) =>
-            String(p.nama ?? "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-            String(p.sku ?? "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-            String(p.kategori ?? "").toLowerCase().includes(searchQuery.toLowerCase())
-        );
+    let list = products.filter(
+      (p) =>
+        p.type !== "NON_MASTER" &&
+        !String(p.sku ?? "").startsWith("SKU-PR-") &&
+        !String(p.deskripsi ?? p.description ?? "").includes("Non-Master")
+    );
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      list = list.filter(
+        (p) =>
+          String(p.nama ?? "").toLowerCase().includes(q) ||
+          String(p.sku ?? "").toLowerCase().includes(q) ||
+          String(p.kategori ?? "").toLowerCase().includes(q)
+      );
+    }
     if (itemFilter === "sn") {
       list = list.filter((p) => p.type !== "JASA" && !!p.berSN);
     } else if (itemFilter === "non-sn") {
@@ -161,21 +180,35 @@ export default function StockScreen() {
     return serials.find((s) => String(s.sn).toUpperCase() === clean);
   }, [serials, searchQuery]);
 
+  if (!isAllowed) {
+    return <EmptyState title="Akses Ditolak" text="Akun kamu tidak memiliki akses untuk membuka halaman ini." />;
+  }
+
   return (
     <View className="gap-4">
       <PageHeader
         title="Persediaan Gudang — List Barang, Jasa & SN"
         subtitle="Manajemen daftar barang (Ber-SN & Non-SN), katalog jasa, stok multi-gudang, dan stok opname"
         action={
-          <View className="flex-row flex-wrap gap-2">
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 px-2.5 sm:h-9 sm:px-3"
+              onPress={() => setExportPdfOpen(true)}
+            >
+              <FileDown size={14} color={colors.danger} />
+              <Text className="text-xs">{isMobile ? "Export" : "Export Laporan"}</Text>
+            </Button>
             {canManageCatalog ? (
               <Button
                 variant="outline"
                 size="sm"
+                className="h-8 px-2.5 sm:h-9 sm:px-3"
                 onPress={() => setAddItemOpen(true)}
               >
-                <Plus size={16} color={colors.text} />
-                <Text>Tambah Barang / Jasa</Text>
+                <Plus size={14} color={colors.text} />
+                <Text className="text-xs">{isMobile ? "Barang / Jasa" : "Tambah Barang / Jasa"}</Text>
               </Button>
             ) : null}
             {canManageStock ? (
@@ -183,31 +216,46 @@ export default function StockScreen() {
                 <Button
                   variant="outline"
                   size="sm"
+                  className="h-8 px-2.5 sm:h-9 sm:px-3"
                   onPress={() => {
                     setBatchSnDefaultProductId("");
                     setBatchSnOpen(true);
                   }}
                 >
-                  <Plus size={16} color={colors.text} />
-                  <Text>Tambah Barang per SN</Text>
+                  <Plus size={14} color={colors.text} />
+                  <Text className="text-xs">{isMobile ? "Tambah Stok" : "Tambah Stok Barang"}</Text>
                 </Button>
-                <Button variant="outline" size="sm" onPress={() => setTransferOpen(true)}>
-                  <ArrowLeftRight size={16} color={colors.text} />
-                  <Text>Transfer Gudang</Text>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 px-2.5 sm:h-9 sm:px-3"
+                  onPress={() => setTransferOpen(true)}
+                >
+                  <ArrowLeftRight size={14} color={colors.text} />
+                  <Text className="text-xs">{isMobile ? "Transfer" : "Transfer Gudang"}</Text>
                 </Button>
-                <Button variant="outline" size="sm" onPress={() => {
-                  setReplacementDefaultSn("");
-                  setReplacementOpen(true);
-                }}>
-                  <RefreshCw size={16} color={colors.text} />
-                  <Text>Unit Pengganti</Text>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 px-2.5 sm:h-9 sm:px-3"
+                  onPress={() => {
+                    setReplacementDefaultSn("");
+                    setReplacementOpen(true);
+                  }}
+                >
+                  <RefreshCw size={14} color={colors.text} />
+                  <Text className="text-xs">{isMobile ? "Pengganti" : "Unit Pengganti"}</Text>
                 </Button>
-                <Button size="sm" onPress={() => router.push("/opname")}>
-                  <Text>Stok Opname</Text>
+                <Button
+                  size="sm"
+                  className="h-8 px-2.5 sm:h-9 sm:px-3"
+                  onPress={() => router.push("/opname")}
+                >
+                  <Text className="text-xs">{isMobile ? "Opname" : "Stok Opname"}</Text>
                 </Button>
               </>
             ) : null}
-          </View>
+          </>
         }
       />
 
@@ -250,16 +298,17 @@ export default function StockScreen() {
         </Pressable>
       )}
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2">
+      <View className="flex-row flex-wrap items-center gap-2 w-full">
         {STOCK_TABS.map((t) => (
           <Chip key={t} label={t} active={activeTab === t} onPress={() => setActiveTab(t)} />
         ))}
-      </ScrollView>
+      </View>
 
       {activeTab === "List Barang & Jasa" && (
         <StockProductsTab
           products={products}
           filteredProducts={filteredProducts}
+          stockSummary={stockSummary}
           itemFilter={itemFilter}
           setItemFilter={setItemFilter}
           saldoOfProduct={saldoOfProduct}
@@ -287,6 +336,17 @@ export default function StockScreen() {
         />
       )}
 
+      {activeTab === "Transfer Antar Gudang" && (
+        <StockTransferTab
+          movements={movements}
+          searchQuery={searchQuery}
+          companyCity={companyProfile?.city || "Bekasi"}
+          canManageStock={canManageStock}
+          onOpenNewTransfer={() => setTransferOpen(true)}
+          onGenerateDoc={(payload) => setTransferDocPayload(payload)}
+        />
+      )}
+
       {activeTab === "Pergerakan Stok" && (
         <StockMovementTab
           filteredMovements={filteredMovements}
@@ -294,7 +354,7 @@ export default function StockScreen() {
         />
       )}
 
-      {activeTab === "Reservasi Project" && (
+      {activeTab === "Reservasi Proyek" && (
         <StockReservationTab
           filteredReservations={filteredReservations}
           onSelectDetail={(target) => setSelectedDetail(target)}
@@ -306,9 +366,26 @@ export default function StockScreen() {
         onOpenChange={setTransferOpen}
         products={products}
         warehouses={warehouses}
-        onSuccess={reload}
+        stockSummary={stockSummary}
+        serials={serials}
+        companyCity={companyProfile?.city || "Bekasi"}
+        onSuccess={async () => {
+          await reload();
+          setActiveTab("Transfer Antar Gudang");
+        }}
+        onOpenDocument={(payload) => setTransferDocPayload(payload)}
         toast={toast}
       />
+
+      {transferDocPayload ? (
+        <DocumentGeneratorModal
+          open={!!transferDocPayload}
+          onOpenChange={(v) => {
+            if (!v) setTransferDocPayload(null);
+          }}
+          initialPayload={transferDocPayload}
+        />
+      ) : null}
 
       <StockReplacementDialog
         open={replacementOpen}
@@ -323,8 +400,18 @@ export default function StockScreen() {
         open={addItemOpen}
         onOpenChange={setAddItemOpen}
         categories={data.productCategories || []}
+        warehouses={warehouses}
         onSave={async (payload) => {
-          await addRow("products", payload);
+          const created = await addRow("products", payload);
+          if (!created) throw new Error("Gagal menyimpan produk");
+          if (itemFilter !== "all") setItemFilter("all");
+          if (Number(payload.initialStock ?? 0) > 0) {
+            // refreshModule("products") + stockSummary sudah dipicu oleh addRow; cukup sinkronkan serial & mutasi di background
+            void Promise.all([
+              refreshModule("serials"),
+              refreshModule("movements"),
+            ]).catch(() => {});
+          }
         }}
         toast={toast}
       />
@@ -334,6 +421,7 @@ export default function StockScreen() {
         onClose={() => setSelectedDetail(null)}
         stockSummary={stockSummary}
         serials={serials}
+        onRefresh={reload}
         onOpenBatchSn={(prodId) => {
           setBatchSnDefaultProductId(prodId);
           setBatchSnOpen(true);
@@ -348,6 +436,22 @@ export default function StockScreen() {
         open={batchSnOpen}
         onClose={() => setBatchSnOpen(false)}
         defaultProductId={batchSnDefaultProductId}
+        allowNonSerial
+      />
+
+      <StockExportPdfDialog
+        open={exportPdfOpen}
+        onOpenChange={setExportPdfOpen}
+        warehouses={warehouses}
+        categories={data.productCategories || []}
+        canSeeValuation={hasUserPermission(user, "products", "P")}
+        defaultWarehouseId={activeTab === "Per Gudang" && selectedWarehouseRow?.id ? String(selectedWarehouseRow.id) : ""}
+        defaultSearch={searchQuery}
+        defaultPrinterName={user?.name || ""}
+        defaultCity={companyProfile?.city || "Bekasi"}
+        defaultApproverName={companyProfile?.signatoryName || ""}
+        defaultApproverTitle={companyProfile?.signatoryTitle || "Direktur"}
+        toast={toast}
       />
     </View>
   );

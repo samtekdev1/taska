@@ -1,8 +1,7 @@
 import * as React from "react";
-import { View, Pressable, ScrollView } from "react-native";
+import { View, Pressable, Platform } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
-  AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -11,19 +10,29 @@ import {
   Plus,
   Minus,
   Pencil,
-  ShoppingCart,
   Trash2,
   Upload,
   FileSpreadsheet,
   RotateCcw,
+  Circle,
+  Users,
+  CalendarDays,
+  Package,
+  ListChecks,
+  FolderOpen,
+  Wallet,
+  Truck,
 } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Slider } from "@/components/ui/slider";
 import { Text } from "@/components/ui/text";
-import { PageHeader, Panel, Chip, EmptyState, InfoGrid, Timeline } from "@/components/taska/basics";
-import { ConfirmDialog, FormDialog } from "@/components/taska/dialogs";
-import { StatusBadge } from "@/components/taska/status-badge";
-import { DocumentViewerList, DocumentViewerItem, resolveModuleDocs } from "@/components/taska/document-viewer";
+import { PageHeader, Panel, Chip, EmptyState, Timeline, FormField } from "@/components/akuntra/basics";
+import { ConfirmDialog, FormDialog } from "@/components/akuntra/dialogs";
+import { ProductSelect } from "@/components/akuntra/product-select";
+import { StatusBadge } from "@/components/akuntra/status-badge";
+import { DocumentViewerList } from "@/components/akuntra/document-viewer";
 import { useApp } from "@/store/app-store";
 import { api } from "@/services/api";
 import { adaptRow, toLabel } from "@/services/adapters";
@@ -32,35 +41,57 @@ import { colors } from "@/tokens";
 import { cn } from "@/lib/utils";
 import { rupiah, tanggal } from "@/lib/format";
 import { ProjectExtras, useProjectExpenses } from "@/modules/project/project-extras";
+import { ProjectWalletCard } from "@/modules/cash-advance/project-wallet-card";
 import { TaskDetailDialog } from "@/modules/task/task-detail-dialog";
 import { CreateTaskDialog } from "@/modules/task/create-task-dialog";
+import { CompleteTaskDialog } from "@/modules/task/complete-task-dialog";
+import {
+  TaskBoardView,
+  TaskViewToggle,
+  taskProgressForStatus,
+  type TaskViewMode,
+} from "@/modules/task/task-board-view";
 
-const TABS = [
-  "Ringkasan",
-  "Komersial & BOQ",
-  "Tugas",
-  "Barang",
-  "Pengiriman",
-  "Dokumen",
-  "Biaya",
-  "Riwayat",
-] as const;
+const TABS = ["Ringkasan", "Tugas", "Barang", "Dokumen", "Biaya", "Riwayat"] as const;
 
 type TabKey = typeof TABS[number];
+
+/** Sisa hari sampai tanggal target (negatif = terlambat). */
+function daysUntil(date: string): number {
+  return Math.ceil((new Date(date).getTime() - Date.now()) / 86_400_000);
+}
 
 export default function ProjectDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { data, user, addRow, setStatus, patchRow, deleteRow, history, loadHistory, toast, reload, refreshModule } = useApp();
+  const { data, user, addRow, setStatus, patchRow, deleteRow, history, loadHistory, toast, reload, refreshModule, can, isPackageEnabled } = useApp();
+  const hasSupplyChain = isPackageEnabled("supply_chain");
+  const hasFinance = isPackageEnabled("finance");
+  const hasCrm = isPackageEnabled("crm");
+  const visibleTabs = React.useMemo(
+    () =>
+      TABS.filter((t) => {
+        if (t === "Barang" && !hasSupplyChain) return false;
+        if (t === "Biaya" && !hasFinance) return false;
+        return true;
+      }),
+    [hasSupplyChain, hasFinance],
+  );
 
   const [activeTab, setActiveTab] = React.useState<TabKey>("Ringkasan");
   const [taskModalOpen, setTaskModalOpen] = React.useState(false);
   const [reqModalOpen, setReqModalOpen] = React.useState(false);
+  const [reqProduct, setReqProduct] = React.useState<Row | null>(null);
+  const [reqQty, setReqQty] = React.useState("1");
+  const [reqSaving, setReqSaving] = React.useState(false);
   const [returnModalOpen, setReturnModalOpen] = React.useState(false);
   const [editProjectOpen, setEditProjectOpen] = React.useState(false);
   const [deleteProjectOpen, setDeleteProjectOpen] = React.useState(false);
   const [requirements, setRequirements] = React.useState<any[]>([]);
   const [detailTask, setDetailTask] = React.useState<Row | null>(null);
+  const [completeTask, setCompleteTask] = React.useState<Row | null>(null);
+  const [taskView, setTaskView] = React.useState<TaskViewMode>("daftar");
+  const [progressEditOpen, setProgressEditOpen] = React.useState(false);
 
   React.useEffect(() => {
     if (id) {
@@ -70,6 +101,16 @@ export default function ProjectDetailScreen() {
 
   const storeProject = data.projects.find((p) => String(p.id) === String(id));
   const [remoteDetail, setRemoteDetail] = React.useState<Row | null>(null);
+  const loadProjectDetail = React.useCallback(async () => {
+    if (!id) return;
+    try {
+      const raw = await api<any>("GET", `/projects/${id}`);
+      if (raw) setRemoteDetail(adaptRow("projects", raw));
+    } catch {
+      // Abaikan error sementara; tetap tampilkan data dari store
+    }
+  }, [id]);
+
   React.useEffect(() => {
     if (!id) return;
     let active = true;
@@ -90,6 +131,9 @@ export default function ProjectDetailScreen() {
     storeProject?.doFileId,
     storeProject?.progres,
     storeProject?.status,
+    storeProject?.tim,
+    storeProject?.pm,
+    storeProject?.nama,
   ]);
   const baseProject = storeProject ?? remoteDetail;
   const project = baseProject
@@ -166,12 +210,15 @@ export default function ProjectDetailScreen() {
 
   const projectExpenses = useProjectExpenses(project?.id, project?.nama);
 
+  // Laba-rugi, harga jual & nilai kontrak: Finance / pimpinan (hak P di Proyek) — PM cukup melihat biaya proyek
+  const canViewFinancials = can("projects", "P");
+
   if (!project) {
     return (
       <EmptyState
-        title="Project tidak ditemukan"
-        text="Data project tidak tersedia atau telah dihapus."
-        actionLabel="Kembali ke daftar project"
+        title="Proyek tidak ditemukan"
+        text="Data proyek tidak tersedia atau telah dihapus."
+        actionLabel="Kembali ke daftar proyek"
         onAction={() => router.replace("/projects")}
       />
     );
@@ -187,12 +234,6 @@ export default function ProjectDetailScreen() {
   const expenses = data.expenses.filter(
     (e) => (pName && e.project === pName) || String(e.projectId) === String(project.id)
   );
-  const companyExpenseCost = expenses
-    .filter((e) => e.fundingSource === "PERUSAHAAN" || e.sumberDana?.includes("Perusahaan") || (!e.fundingSource && !e.sumberDana?.includes("Talangan")))
-    .reduce((acc, e) => acc + (Number(e.nominal || e.amount) || 0), 0);
-  const personalExpenseCost = expenses
-    .filter((e) => e.fundingSource === "TALANGAN_PRIBADI" || e.sumberDana?.includes("Talangan"))
-    .reduce((acc, e) => acc + (Number(e.nominal || e.amount) || 0), 0);
   const deliveryNotes = data["delivery-notes"].filter(
     (dn) => (pName && dn.project === pName) || String(dn.projectId) === String(project.id)
   );
@@ -203,22 +244,22 @@ export default function ProjectDetailScreen() {
       String(pr.project) === String(project.id)
   );
 
-  const canViewFinancials = ["super_admin", "bos", "finance"].includes(user?.role || "");
 
   const remoteInvoices: any[] = (project as any)?._invoices ?? (remoteDetail as any)?._invoices ?? [];
   const projectInvoices = (remoteInvoices.length > 0)
     ? remoteInvoices
     : (data.invoices ?? []).filter(
         (i: any) =>
-          (String(i.projectId) === String(project.id) || (pName && i.project === pName)) &&
+          (String(i.projectId) === String(project.id) || (!i.projectId && pName && i.project === pName)) &&
           i.status !== "Batal" &&
-          i.status !== "BATAL"
+          i.status !== "BATAL" &&
+          !i.isProforma
       );
   const revenue = projectInvoices.reduce((sum: number, i: any) => sum + Number(i.total || i.nilai || i.amount || 0), 0);
 
   const projectPos = (data["supplier-pos"] ?? []).filter(
     (po: any) =>
-      (String(po.projectId) === String(project.id) || (pName && po.project === pName)) &&
+      (String(po.projectId) === String(project.id) || (!po.projectId && pName && po.project === pName)) &&
       po.status !== "Ditolak" &&
       po.status !== "DIBATALKAN"
   );
@@ -244,11 +285,19 @@ export default function ProjectDetailScreen() {
       `Total Biaya & Beban,${totalCost},""`,
       `Laba Bersih Proyek,${netProfit},"Margin ${marginPct}%"`,
     ].join("\n");
+    const filename = `pnl-${(project?.nama || project?.name || "proyek").toLowerCase().replace(/[^a-z0-9]/g, "-")}-${new Date().toISOString().slice(0, 10)}.csv`;
+    if (Platform.OS !== "web" || typeof document === "undefined" || typeof URL === "undefined") {
+      void import("@/lib/native-download")
+        .then(({ saveAndShareTextFile }) => saveAndShareTextFile("\uFEFF" + header + summary, filename, "text/csv"))
+        .then(() => toast("Laporan Untung-Rugi (P&L) proyek siap disimpan/dibagikan"))
+        .catch((e: any) => toast(e?.message || "Gagal mengekspor P&L proyek", "danger"));
+      return;
+    }
     const blob = new Blob(["\uFEFF" + header + summary], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `pnl-${(project?.nama || project?.name || "proyek").toLowerCase().replace(/[^a-z0-9]/g, "-")}-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -256,29 +305,26 @@ export default function ProjectDetailScreen() {
     toast("Laporan Untung-Rugi (P&L) proyek berhasil diunduh");
   }
 
-  const isLunas =
-    project.pembayaran === "Lunas" ||
-    String(project.paymentStatus).toUpperCase() === "LUNAS" ||
-    (projectInvoices.length > 0 &&
-      projectInvoices.every(
-        (i: any) =>
-          (Number(i.paidAmount ?? i.dibayar ?? 0) >= Number(i.total ?? i.nilai ?? 0) && Number(i.total ?? i.nilai ?? 0) > 0) ||
-          i.status === "PAID" ||
-          i.status === "Lunas"
-      ));
+  // Status bayar dari server, dibandingkan dengan nilai kontrak (DP lunas saja = Lunas sebagian).
+  const isLunas = project.pembayaran === "Lunas" || String(project.paymentStatus).toUpperCase() === "LUNAS";
   const hasProgressChanged = liveProgress !== currentProgress;
 
-  function toggleTask(taskId: string, currentStatus: string) {
-    const next = currentStatus === "DONE" ? "IN PROGRESS" : "DONE";
-    patchRow("tasks", taskId, { status: next });
-    toast(`Status tugas diubah ke ${next}`);
+  async function handleChangeTaskStatus(t: Row, nextStatus: string) {
+    const hasProof = Boolean((t as any).bastFileId || (t as any).proofFileId);
+    if (nextStatus === "DONE" && !hasProof) {
+      setCompleteTask(t);
+      return;
+    }
+    await patchRow("tasks", t.id, { status: nextStatus, progres: taskProgressForStatus(nextStatus) });
+    void loadProjectDetail();
+    toast(`Status tugas diubah ke ${nextStatus}`);
   }
 
   function markCompleted() {
     if (!project) return;
     setStatus("projects", project.id, "Selesai");
     patchRow("projects", project.id, { status: "Selesai", progres: 100 });
-    toast("Project ditandai selesai (progres otomatis 100%)");
+    toast("Proyek ditandai selesai (progres otomatis 100%)");
   }
 
   async function saveProgress() {
@@ -286,12 +332,10 @@ export default function ProjectDetailScreen() {
     setSavingProgress(true);
     try {
       const clamped = Math.max(0, Math.min(100, Math.round(liveProgress)));
-      const nextStatus = clamped === 100 ? "Selesai" : project.status === "Selesai" ? "Berjalan" : project.status;
-      await patchRow("projects", project.id, { progres: clamped, status: nextStatus });
-      if (clamped === 100) {
-        await setStatus("projects", project.id, "Selesai");
-      }
-      toast(`Progres project berhasil disimpan: ${clamped}%${clamped === 100 ? " (Status Selesai)" : ""}`);
+      await patchRow("projects", project.id, { progres: clamped });
+      setRemoteDetail((prev) => (prev ? { ...prev, progres: clamped, progress: clamped } : prev));
+      void loadProjectDetail();
+      toast(`Progres project berhasil disimpan: ${clamped}%`);
     } finally {
       setSavingProgress(false);
     }
@@ -301,6 +345,122 @@ export default function ProjectDetailScreen() {
     setLiveProgress(currentProgress);
   }
 
+  // ── Ringkasan ──
+  const pr = project as Row;
+  const role = (user?.role || "").toLowerCase();
+  const canCloseProject = can("projects", "U") || ["super_admin", "pm", "bos", "admin"].includes(role);
+  const canSeeInvoiceStage = ["super_admin", "admin", "bos", "finance"].includes(role);
+  const taskCounts = (() => {
+    const counts = {
+      TODO: 0,
+      "IN PROGRESS": 0,
+      TESTED: 0,
+      DONE: 0,
+      PENDING: 0,
+      BLOCKED: 0,
+      REJECTED: 0,
+    };
+    for (const t of tasks) {
+      const st = String(t.status ?? "TODO").toUpperCase().replace(/_/g, " ");
+      if (st in counts) {
+        counts[st as keyof typeof counts] += 1;
+      } else {
+        counts.TODO += 1;
+      }
+    }
+    return counts;
+  })();
+  const excludedTaskCount = taskCounts.REJECTED + taskCounts.BLOCKED;
+  const countableTaskCount = Math.max(0, tasks.length - excludedTaskCount);
+  const openTasks = tasks.filter((t) => {
+    const st = String(t.status ?? "").toUpperCase();
+    return st !== "DONE" && st !== "REJECTED" && st !== "BLOCKED";
+  }).length;
+  const taskMetricBadges = tasks.length === 0
+    ? []
+    : [
+        { label: "TODO", count: taskCounts.TODO, cls: "bg-slate-500/10 border-slate-500/20", textCls: "text-slate-700 dark:text-slate-300", always: true },
+        { label: "In Progress", count: taskCounts["IN PROGRESS"], cls: "bg-sky-500/10 border-sky-500/20", textCls: "text-sky-700 dark:text-sky-300", always: true },
+        { label: "Tested", count: taskCounts.TESTED, cls: "bg-indigo-500/10 border-indigo-500/20", textCls: "text-indigo-700 dark:text-indigo-300", always: true },
+        { label: "Done", count: taskCounts.DONE, cls: "bg-emerald-500/10 border-emerald-500/20", textCls: "text-emerald-700 dark:text-emerald-300", always: true },
+        { label: "Pending", count: taskCounts.PENDING, cls: "bg-amber-500/10 border-amber-500/20", textCls: "text-amber-700 dark:text-amber-300", always: false },
+        { label: "Blocked", count: taskCounts.BLOCKED, cls: "bg-rose-500/10 border-rose-500/20", textCls: "text-rose-700 dark:text-rose-300", always: false },
+        { label: "Rejected", count: taskCounts.REJECTED, cls: "bg-neutral-500/10 border-neutral-500/20", textCls: "text-neutral-600 dark:text-neutral-300", always: false },
+      ].filter((it) => it.always || it.count > 0);
+  const shortageCount = requirements.filter((r: any) => Number(r.shortageQty) > 0).length;
+
+  const targetInfo = (() => {
+    if (project.status === "Selesai") return { label: "Selesai", late: false };
+    if (!pr.selesai) return { label: "Target selesai belum diisi", late: false };
+    const days = daysUntil(String(pr.selesai));
+    if (Number.isNaN(days)) return { label: `Target ${tanggal(pr.selesai)}`, late: false };
+    if (days < 0) return { label: `Terlambat ${-days} hari (target ${tanggal(pr.selesai)})`, late: true };
+    return { label: days === 0 ? "Target selesai hari ini" : `${days} hari lagi · target ${tanggal(pr.selesai)}`, late: false };
+  })();
+
+  // Tahapan dari server (project.stages); fallback hitung lokal bila belum ada
+  const stages = (project as any).stages as { boq: boolean; penawaran: boolean; po: boolean; progress: boolean; invoice: boolean; bast: boolean } | null;
+  const hasClientPo = (data["po-client"] ?? []).some((po: any) => String(po.projectId) === String(project.id));
+  const stageSteps: { key: string; label: string; done: boolean; hint: string; action: string; tab: TabKey }[] = [
+    ...(hasCrm
+      ? [{ key: "penawaran", label: "Penawaran", done: stages ? stages.penawaran : !!project.quotationId, hint: "tautkan penawaran ke proyek ini.", action: "Buka dokumen", tab: "Dokumen" as TabKey }]
+      : []),
+    ...(hasFinance
+      ? [{ key: "po", label: "PO Pelanggan", done: stages ? stages.po : hasClientPo, hint: "catat PO / pesanan dari pelanggan.", action: "Catat PO", tab: "Dokumen" as TabKey }]
+      : []),
+    ...(hasSupplyChain
+      ? [{ key: "boq", label: "Barang", done: stages ? stages.boq : requirements.length > 0, hint: "isi kebutuhan barang proyek.", action: "Isi barang", tab: "Barang" as TabKey }]
+      : []),
+    { key: "progress", label: "Pengerjaan", done: stages ? stages.progress : currentProgress > 0, hint: "bagi tugas ke tim & update progres.", action: "Atur tugas", tab: "Tugas" },
+    ...(hasFinance && canSeeInvoiceStage
+      ? [{ key: "invoice", label: "Faktur", done: stages ? stages.invoice : projectInvoices.length > 0, hint: "buat faktur ke pelanggan.", action: "Buat faktur", tab: "Dokumen" as TabKey }]
+      : []),
+    { key: "bast", label: "Serah terima", done: stages ? stages.bast : project.status === "Selesai" || !!pr.bastFileId, hint: "buat BAST setelah pekerjaan selesai.", action: "Buat BAST", tab: "Dokumen" },
+  ];
+  const nextStage = project.status === "Selesai" ? undefined : stageSteps.find((x) => !x.done);
+
+  const shortcutCards: {
+    tab: TabKey;
+    icon: typeof ListChecks;
+    label: string;
+    value: string;
+    sub: string;
+    warn?: boolean;
+    badges?: { label: string; count: number; cls: string; textCls: string }[];
+  }[] = [
+    {
+      tab: "Tugas",
+      icon: ListChecks,
+      label: "Tugas",
+      value: `${taskCounts.DONE}/${countableTaskCount || tasks.length} selesai`,
+      sub: `${openTasks} berjalan · total ${tasks.length} tugas`,
+      badges: taskMetricBadges,
+    },
+    ...(hasSupplyChain
+      ? [
+          {
+            tab: "Barang" as TabKey,
+            icon: Package,
+            label: "Barang",
+            value: shortageCount > 0 ? `${shortageCount} kurang` : `${requirements.length} item`,
+            sub: shortageCount > 0 ? "sedang diadakan Procurement" : "stok aman",
+            warn: shortageCount > 0,
+          },
+          { tab: "Barang" as TabKey, icon: Truck, label: "Pengiriman", value: `${deliveryNotes.length} surat jalan`, sub: "ke lokasi proyek" },
+        ]
+      : []),
+    ...(hasFinance
+      ? [{ tab: "Biaya" as TabKey, icon: Wallet, label: "Biaya", value: rupiah(expenseCost), sub: `${projectExpenses.length} pengeluaran` }]
+      : []),
+  ];
+  const infoRows = [
+    { icon: Users, label: "Manajer proyek", value: pr.pm },
+    { icon: Users, label: "Tim lapangan", value: pr.tim && pr.tim !== "-" ? pr.tim : "Belum ditentukan" },
+    { icon: FileText, label: "Penawaran", value: pr.penawaran },
+    { icon: CalendarDays, label: "Jadwal", value: `${pr.mulai ? tanggal(pr.mulai) : "-"} → ${pr.selesai ? tanggal(pr.selesai) : "-"}` },
+    { icon: FolderOpen, label: "Jenis", value: project.jenis },
+  ].filter((r) => r.value && r.value !== "-");
+
   return (
     <View className="gap-5">
       <PageHeader
@@ -308,41 +468,31 @@ export default function ProjectDetailScreen() {
         title={project.nama}
         subtitle={`${project.jenis} · Customer: ${project.customer}`}
         status={project.status}
-        onRefresh={loadRequirements}
+        onRefresh={() => {
+          void loadRequirements();
+          void loadProjectDetail();
+        }}
         action={
-          <View className="flex-row flex-wrap items-center gap-2">
-            {!isLunas ? (
-              <View className="bg-warning/15 flex-row items-center gap-1.5 rounded-full px-3 py-1">
-                <AlertTriangle size={14} color={colors.warning} />
-                <Text className="text-warning text-xs font-medium">Belum lunas (Handover dicatat)</Text>
-              </View>
-            ) : null}
-            {canViewFinancials ? (
-              <Button size="sm" variant="outline" onPress={downloadProjectPnl} className="flex-row items-center gap-1.5">
-                <FileSpreadsheet size={14} color={colors.success} />
-                <Text>Laporan Untung-Rugi (P&L)</Text>
-              </Button>
-            ) : null}
+          <>
             <Button size="sm" variant="outline" onPress={() => setEditProjectOpen(true)}>
               <Pencil size={14} color={colors.text} />
               <Text>Ubah</Text>
             </Button>
-            <Button size="sm" variant="outline" onPress={() => setDeleteProjectOpen(true)}>
+            <Button size="sm" variant="ghost" onPress={() => setDeleteProjectOpen(true)} accessibilityLabel="Hapus proyek">
               <Trash2 size={14} color={colors.danger} />
-              <Text className="text-danger">Hapus</Text>
             </Button>
-            {project.status !== "Selesai" && (user?.role === "super_admin" || user?.role === "pm" || user?.role === "bos" || user?.role === "admin") ? (
+            {project.status !== "Selesai" && canCloseProject ? (
               <Button size="sm" onPress={markCompleted}>
-                <Text>Selesaikan Project</Text>
+                <Text>Selesaikan Proyek</Text>
               </Button>
             ) : null}
-          </View>
+          </>
         }
       />
 
       {/* Tabs Menu */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2">
-        {TABS.map((tab) => (
+      <View className="flex-row flex-wrap items-center gap-2 w-full">
+        {visibleTabs.map((tab) => (
           <Chip
             key={tab}
             label={tab}
@@ -350,200 +500,227 @@ export default function ProjectDetailScreen() {
             onPress={() => setActiveTab(tab)}
           />
         ))}
-      </ScrollView>
+      </View>
 
       {/* Tab 1: Ringkasan */}
       {activeTab === "Ringkasan" && (
         <View className="gap-4">
-          <Panel title="Informasi Project">
-            <InfoGrid
-              fields={[
-                { label: "Project Manager (PIC)", key: "pm" },
-                { label: "Tim Lapangan (SE / Teknisi)", key: "tim" },
-                { label: "Penawaran Terkait", key: "penawaran" },
-                { label: "Lead CRM Terkait", key: "lead" },
-                { label: "Tanggal Mulai", key: "mulai", fmt: "date" },
-                { label: "Target Selesai", key: "selesai", fmt: "date" },
-                { label: "Status Logistik Barang", key: "barang" },
-                { label: "Status Pembayaran", key: "pembayaran" },
-                { label: "Progres Pekerjaan", key: "progres", fmt: "pct" },
-              ]}
-              row={{
-                ...project,
-                progres: project.status === "Selesai" ? 100 : (project.progres ?? 0),
-              }}
-            />
-
-            <View className="mt-4 pt-3 border-t border-border/70 gap-3">
-              <View className="flex-row items-center justify-between">
-                <View className="flex-row items-center gap-2">
-                  <Text className="text-xs font-semibold text-foreground">Progres Proyek</Text>
-                  {hasProgressChanged ? (
-                    <View className="bg-primary/10 border border-primary/30 px-2 py-0.5 rounded-full">
-                      <Text className="text-[10px] font-medium text-primary">Belum disimpan</Text>
-                    </View>
-                  ) : null}
+          {/* Progres + target */}
+          <Panel>
+            <View className="gap-3">
+              <View className="flex-row flex-wrap items-end justify-between gap-2">
+                <View>
+                  <Text className="text-xs text-muted-foreground">Progres pekerjaan</Text>
+                  <Text className="text-3xl font-bold text-primary">{currentProgress}%</Text>
                 </View>
-                <View className="flex-row items-center gap-1.5">
-                  <Text className="text-sm font-bold text-primary">{liveProgress}%</Text>
-                  {liveProgress === 100 ? (
-                    <View className="bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full">
-                      <Text className="text-[10px] font-bold text-emerald-500">Selesai</Text>
-                    </View>
-                  ) : null}
+                <View className="items-end gap-1">
+                  <StatusBadge status={isLunas ? "Lunas" : project.pembayaran || "Belum lunas"} />
+                  <Text className={cn("text-xs", targetInfo.late ? "text-danger font-semibold" : "text-muted-foreground")}>{targetInfo.label}</Text>
                 </View>
               </View>
-
-              {/* Slider Progres dengan Handle & Tombol Plus/Minus di kedua ujung */}
-              <View className="flex-row items-center gap-2.5">
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="size-8 rounded-lg shrink-0 border-border/80 hover:bg-panel active:bg-panel"
-                  disabled={liveProgress <= 0}
-                  onPress={() => setLiveProgress((prev) => Math.max(0, prev - 1))}
-                  accessibilityLabel="Turunkan progres 1%"
-                >
-                  <Minus size={14} color={liveProgress <= 0 ? colors.muted : colors.text} />
-                </Button>
-
-                <Slider
-                  value={liveProgress}
-                  min={0}
-                  max={100}
-                  step={1}
-                  onChange={(val) => setLiveProgress(val)}
+              <View className="h-2.5 rounded-full bg-panel overflow-hidden">
+                <View
+                  className={cn("h-full rounded-full", currentProgress >= 100 ? "bg-emerald-600" : "bg-primary")}
+                  style={{ width: `${Math.min(100, currentProgress)}%` }}
                 />
-
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="size-8 rounded-lg shrink-0 border-border/80 hover:bg-panel active:bg-panel"
-                  disabled={liveProgress >= 100}
-                  onPress={() => setLiveProgress((prev) => Math.min(100, prev + 1))}
-                  accessibilityLabel="Naikkan progres 1%"
-                >
-                  <Plus size={14} color={liveProgress >= 100 ? colors.muted : colors.text} />
-                </Button>
               </View>
-
-              {/* Preset Nilai & Tombol Simpan */}
-              <View className="flex-row flex-wrap items-center justify-between gap-2">
-                <View className="flex-row flex-wrap gap-1.5 items-center">
-                  {[10, 25, 50, 75, 100].map((pct) => (
+              {countableTaskCount > 0 ? (
+                <Text className="text-[11px] text-muted-foreground">
+                  Otomatis dari {taskCounts.DONE}/{countableTaskCount} tugas selesai
+                  {excludedTaskCount > 0 ? ` (${excludedTaskCount} rejected/blocked tidak dihitung)` : ""}
+                  {project.status !== "Selesai" && currentProgress >= 100 ? " · Proyek tetap berjalan sampai ditutup manual" : ""}
+                </Text>
+              ) : null}
+              {project.status !== "Selesai" ? (
+                <Pressable onPress={() => setProgressEditOpen((v) => !v)} className="self-start flex-row items-center gap-1">
+                  <Pencil size={12} color={colors.primary} />
+                  <Text className="text-xs font-semibold text-primary">{progressEditOpen ? "Tutup" : "Ubah progres"}</Text>
+                </Pressable>
+              ) : null}
+              {progressEditOpen ? (
+                <View className="gap-3 rounded-xl border border-border p-3">
+                  {/* Slider Progres dengan Handle & Tombol Plus/Minus di kedua ujung */}
+                  <View className="flex-row items-center gap-2.5">
                     <Button
-                      key={pct}
-                      size="sm"
-                      variant={liveProgress === pct ? "default" : "outline"}
-                      className="h-8 px-3"
-                      onPress={() => setLiveProgress(pct)}
-                    >
-                      <Text className="text-xs">{pct === 100 ? "100% (Selesai)" : `${pct}%`}</Text>
-                    </Button>
-                  ))}
-                </View>
-
-                <View className="flex-row items-center gap-2">
-                  {hasProgressChanged && (
-                    <Button
-                      size="sm"
                       variant="outline"
-                      className="h-8 px-3"
-                      onPress={resetProgress}
-                      disabled={savingProgress}
+                      size="icon"
+                      className="size-8 rounded-lg shrink-0 border-border/80 hover:bg-panel active:bg-panel"
+                      disabled={liveProgress <= 0}
+                      onPress={() => setLiveProgress((prev) => Math.max(0, prev - 1))}
+                      accessibilityLabel="Turunkan progres 1%"
                     >
-                      <Text className="text-xs">Batal</Text>
+                      <Minus size={14} color={liveProgress <= 0 ? colors.muted : colors.text} />
                     </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant={hasProgressChanged ? "default" : "outline"}
+
+                    <Slider
+                      value={liveProgress}
+                      min={0}
+                      max={100}
+                      step={1}
+                      onChange={(val) => setLiveProgress(val)}
+                    />
+
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="size-8 rounded-lg shrink-0 border-border/80 hover:bg-panel active:bg-panel"
+                      disabled={liveProgress >= 100}
+                      onPress={() => setLiveProgress((prev) => Math.min(100, prev + 1))}
+                      accessibilityLabel="Naikkan progres 1%"
+                    >
+                      <Plus size={14} color={liveProgress >= 100 ? colors.muted : colors.text} />
+                    </Button>
+                  </View>
+
+                  {/* Preset Nilai & Tombol Simpan */}
+                  <View className="flex-row flex-wrap items-center justify-between gap-2">
+                    <View className="flex-row flex-wrap gap-1.5 items-center">
+                      {[10, 25, 50, 75, 100].map((pct) => (
+                        <Button
+                          key={pct}
+                          size="sm"
+                          variant={liveProgress === pct ? "default" : "outline"}
+                          className="h-8 px-3"
+                          onPress={() => setLiveProgress(pct)}
+                        >
+                          <Text className="text-xs">{`${pct}%`}</Text>
+                        </Button>
+                      ))}
+                    </View>
+
+                    <View className="flex-row items-center gap-2">
+                      {hasProgressChanged && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 px-3"
+                          onPress={resetProgress}
+                          disabled={savingProgress}
+                        >
+                          <Text className="text-xs">Batal</Text>
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant={hasProgressChanged ? "default" : "outline"}
+                        className={cn(
+                          "h-8 px-3 flex-row items-center gap-1.5",
+                          !hasProgressChanged && "opacity-50"
+                        )}
+                        onPress={saveProgress}
+                        disabled={!hasProgressChanged || savingProgress}
+                      >
+                        <Check size={14} color={hasProgressChanged ? colors.background : colors.muted} />
+                        <Text className={cn("text-xs font-bold", hasProgressChanged ? "text-primary-foreground" : "text-muted-foreground")}>
+                          {savingProgress ? "Menyimpan..." : "Simpan Progres"}
+                        </Text>
+                      </Button>
+                    </View>
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          </Panel>
+
+          {/* Tahapan + langkah berikutnya */}
+          <Panel title="Tahapan Proyek">
+            <View className="gap-3">
+              <View className="flex-row flex-wrap gap-2">
+                {stageSteps.map((stp) => (
+                  <View
+                    key={stp.key}
                     className={cn(
-                      "h-8 px-3 flex-row items-center gap-1.5",
-                      !hasProgressChanged && "opacity-50"
+                      "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
+                      stp.done
+                        ? "border-emerald-600/40 bg-emerald-600/10"
+                        : stp.key === nextStage?.key
+                        ? "border-primary bg-primary/10"
+                        : "border-border bg-card",
                     )}
-                    onPress={saveProgress}
-                    disabled={!hasProgressChanged || savingProgress}
                   >
-                    <Check size={14} color={hasProgressChanged ? colors.background : colors.muted} />
-                    <Text className={cn("text-xs font-bold", hasProgressChanged ? "text-primary-foreground" : "text-muted-foreground")}>
-                      {savingProgress ? "Menyimpan..." : "Simpan Progres"}
+                    {stp.done ? (
+                      <CheckCircle2 size={13} color={colors.success} />
+                    ) : (
+                      <Circle size={13} color={stp.key === nextStage?.key ? colors.primary : colors.muted} />
+                    )}
+                    <Text
+                      className={cn(
+                        "text-xs",
+                        stp.done ? "text-foreground" : stp.key === nextStage?.key ? "text-primary font-semibold" : "text-muted-foreground",
+                      )}
+                    >
+                      {stp.label}
                     </Text>
+                  </View>
+                ))}
+              </View>
+              <View className="flex-row flex-wrap items-center gap-3 rounded-xl bg-primary/5 px-3 py-2.5">
+                <Text className="text-sm text-foreground flex-1 min-w-[200px]">
+                  {nextStage
+                    ? `Langkah berikutnya: ${nextStage.hint}`
+                    : project.status === "Selesai"
+                    ? "Proyek selesai."
+                    : "Semua tahapan lengkap — proyek siap ditutup."}
+                </Text>
+                {nextStage ? (
+                  <Button size="sm" onPress={() => setActiveTab(nextStage.tab)}>
+                    <Text className="text-xs font-semibold text-white">{nextStage.action}</Text>
                   </Button>
-                </View>
+                ) : project.status !== "Selesai" && canCloseProject ? (
+                  <Button size="sm" onPress={markCompleted}>
+                    <Text className="text-xs font-semibold text-white">Selesaikan proyek</Text>
+                  </Button>
+                ) : null}
               </View>
             </View>
           </Panel>
 
-          <ProjectExtras row={project} />
+          {/* Pintasan ke tab */}
+          <View className="flex-row flex-wrap gap-3">
+            {shortcutCards.map((c) => (
+              <Pressable
+                key={c.label}
+                onPress={() => setActiveTab(c.tab)}
+                className="flex-1 min-w-[150px] rounded-2xl border border-border bg-card p-3 gap-1 active:opacity-80"
+              >
+                <View className="flex-row items-center gap-1.5">
+                  <c.icon size={14} color={c.warn ? colors.warning : colors.primary} />
+                  <Text className="text-xs text-muted-foreground">{c.label}</Text>
+                </View>
+                <Text className={cn("text-base font-bold", c.warn ? "text-warning" : "text-foreground")}>{c.value}</Text>
+                <Text className="text-[11px] text-muted-foreground">{c.sub}</Text>
+                {c.badges && c.badges.length > 0 ? (
+                  <View className="flex-row flex-wrap gap-1 pt-1">
+                    {c.badges.map((b) => (
+                      <View
+                        key={b.label}
+                        className={cn("flex-row items-center gap-1 rounded-md border px-1.5 py-0.5", b.cls)}
+                      >
+                        <Text className={cn("text-[10px] font-medium", b.textCls)}>
+                          {b.label}: {b.count}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </Pressable>
+            ))}
+          </View>
 
-          <Panel title="Handover & Serah Terima Dokumen">
-            <Text className="text-text-secondary text-sm">
-              Handover dilakukan setelah invoice lunas. Sistem mencatat dokumen serah terima (BAST/BAHP) tanpa memblokir penutupan project bila ada kesepakatan internal.
-            </Text>
-            <View className="mt-4">
-              <DocumentViewerItem
-                item={resolveModuleDocs("projects", "Berita Acara Serah Terima (BAST)", project)}
-              />
+          {/* Info proyek */}
+          <Panel title="Info Proyek">
+            <View className="gap-0.5">
+              {infoRows.map((r) => (
+                <View key={r.label} className="flex-row items-start gap-2.5 py-1.5">
+                  <r.icon size={15} color={colors.muted} style={{ marginTop: 2 }} />
+                  <View className="flex-1">
+                    <Text className="text-[11px] text-muted-foreground">{r.label}</Text>
+                    <Text className="text-sm text-foreground">{String(r.value)}</Text>
+                  </View>
+                </View>
+              ))}
             </View>
           </Panel>
-
-          {canViewFinancials ? (
-            <Panel
-              title="Analisa Untung-Rugi (P&L Project)"
-              subtitle="Ringkasan margin laba bersih proyek berdasarkan realisasi tagihan invoice dan pengeluaran beban riil."
-              right={
-                <Button size="sm" variant="outline" onPress={downloadProjectPnl} className="flex-row items-center gap-1.5">
-                  <FileSpreadsheet size={13} color={colors.success} />
-                  <Text className="text-xs">Download CSV P&L</Text>
-                </Button>
-              }
-            >
-              <View className="divide-y divide-border/60">
-                <View className="flex-row items-center justify-between py-2">
-                  <View>
-                    <Text className="text-sm">Pendapatan Proyek (DPP Invoice)</Text>
-                    <Text className="text-xs text-muted-foreground">{projectInvoices.length} invoice tercatat</Text>
-                  </View>
-                  <Text className="text-sm font-semibold">{rupiah(revenue)}</Text>
-                </View>
-                <View className="flex-row items-center justify-between py-2">
-                  <View>
-                    <Text className="text-sm">Biaya PO Supplier (Material)</Text>
-                    <Text className="text-xs text-muted-foreground">{projectPos.length} purchase order</Text>
-                  </View>
-                  <Text className="text-sm font-semibold text-danger">{rupiah(poCost)}</Text>
-                </View>
-                <View className="flex-row items-center justify-between py-2">
-                  <View>
-                    <Text className="text-sm">Biaya Operasional & Reimburse</Text>
-                    <Text className="text-xs text-muted-foreground">{projectExpenses.length} transaksi operasional</Text>
-                  </View>
-                  <Text className="text-sm font-semibold text-danger">{rupiah(expenseCost)}</Text>
-                </View>
-                <View className="flex-row items-center justify-between py-2">
-                  <Text className="text-sm font-medium">Total Beban & Biaya</Text>
-                  <Text className="text-sm font-bold text-danger">{rupiah(totalCost)}</Text>
-                </View>
-                <View className="flex-row items-center justify-between py-2.5 bg-panel/50 px-2 rounded-lg mt-1">
-                  <View>
-                    <Text className="text-sm font-bold">Laba Bersih Proyek (Net Profit)</Text>
-                    <Text className="text-xs text-muted-foreground">Margin Keuntungan: {marginPct}%</Text>
-                  </View>
-                  <Text className={`text-base font-bold ${netProfit >= 0 ? "text-success" : "text-danger"}`}>
-                    {rupiah(netProfit)}
-                  </Text>
-                </View>
-              </View>
-            </Panel>
-          ) : null}
-        </View>
-      )}
-
-      {/* Tab: Komersial & BOQ */}
-      {activeTab === "Komersial & BOQ" && (
-        <View className="gap-4">
-          <ProjectExtras row={project} />
         </View>
       )}
 
@@ -551,75 +728,47 @@ export default function ProjectDetailScreen() {
       {activeTab === "Tugas" && (
         <View className="gap-4">
           <Panel
-            title="Daftar Tugas Bertingkat"
-            subtitle="Tugas induk dan sub-tugas project"
+            title="Tugas"
+            subtitle={tasks.length ? `${openTasks} terbuka dari ${tasks.length} · ketuk tugas untuk detail` : "Bagi pekerjaan ke tim lapangan"}
             right={
-              <View className="flex-row gap-2">
+              <View className="flex-row flex-wrap items-center gap-2">
+                <TaskViewToggle view={taskView} onView={setTaskView} />
                 <Button size="sm" onPress={() => setTaskModalOpen(true)}>
                   <Plus size={14} color={colors.background} />
-                  <Text className="text-xs">Tambah Tugas</Text>
-                </Button>
-                <Button size="sm" variant="outline" onPress={() => router.push("/purchase-requests/new" as any)}>
-                  <ShoppingCart size={14} color={colors.text} />
-                  <Text className="text-xs">Request Barang</Text>
+                  <Text className="text-xs">Tambah tugas</Text>
                 </Button>
               </View>
             }
           >
-            {tasks.length === 0 ? (
-              <Text className="text-muted-foreground py-4 text-center text-sm">Belum ada tugas untuk project ini.</Text>
-            ) : (
-              tasks.map((t) => (
-                <View
-                  key={t.id}
-                  className={`border-border border-b py-3 last:border-b-0 ${
-                    t.parent ? "ml-6 pl-3 border-l-2 border-primary/40" : ""
-                  }`}
-                >
-                  <View className="flex-row items-center justify-between">
-                    <View className="flex-1 pr-3">
-                      <Text className="text-sm font-semibold">{t.nama || t.name}</Text>
-                      {t.deskripsi ? (
-                        <Text className="text-muted-foreground text-xs mt-0.5" numberOfLines={2}>
-                          {t.deskripsi}
-                        </Text>
-                      ) : null}
-                      <Text className="text-text-secondary text-xs mt-1">
-                        PIC: {t.pic} · Tenggat: {tanggal(t.tenggat)}
-                        {t.perluBarang ? " · (Perlu pembelian barang)" : ""}
-                      </Text>
-                    </View>
-                    <View className="flex-row items-center gap-2">
-                      <StatusBadge status={t.status} />
-                      <Button variant="outline" size="sm" onPress={() => setDetailTask(t)}>
-                        <Text className="text-xs">Detail / Edit</Text>
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onPress={() => toggleTask(t.id, t.status)}
-                      >
-                        <Text className="text-xs">{t.status === "DONE" ? "Buka lagi" : "Selesai"}</Text>
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-8"
-                        onPress={() => void deleteRow("tasks", t.id)}
-                      >
-                        <Trash2 size={14} color={colors.danger} />
-                      </Button>
-                    </View>
-                  </View>
-                </View>
-              ))
-            )}
+            <TaskBoardView
+              tasks={tasks}
+              view={taskView}
+              onSelectTask={setDetailTask}
+              onChangeStatus={handleChangeTaskStatus}
+              onDeleteTask={async (t) => {
+                await deleteRow("tasks", t.id);
+                void loadProjectDetail();
+              }}
+              onAddTask={() => setTaskModalOpen(true)}
+              emptyText="Belum ada tugas untuk proyek ini."
+            />
           </Panel>
           <TaskDetailDialog
             task={detailTask ? ((data.tasks ?? []).find((t: Row) => String(t.id) === String(detailTask.id)) ?? detailTask) : null}
             open={!!detailTask}
             onOpenChange={(v) => !v && setDetailTask(null)}
-            onSaved={(updated) => setDetailTask(updated)}
+            onSaved={(updated) => {
+              setDetailTask(updated);
+              void loadProjectDetail();
+            }}
+          />
+          <CompleteTaskDialog
+            task={completeTask ? ((data.tasks ?? []).find((t: Row) => String(t.id) === String(completeTask.id)) ?? completeTask) : null}
+            open={!!completeTask}
+            onOpenChange={(v) => !v && setCompleteTask(null)}
+            onCompleted={() => {
+              void loadProjectDetail();
+            }}
           />
         </View>
       )}
@@ -628,8 +777,8 @@ export default function ProjectDetailScreen() {
       {activeTab === "Barang" && (
         <View className="gap-4">
           <Panel
-            title="Kebutuhan Barang Project"
-            subtitle="Sistem otomatis mengecek stok, menahan (reserve) yang tersedia, dan mengajukan kekurangan ke Procurement"
+            title="Kebutuhan Barang"
+            subtitle="Stok yang ada langsung disiapkan; yang kurang otomatis diajukan ke Procurement"
             right={
               <View className="flex-row flex-wrap gap-2">
                 {project.quotationId ? (
@@ -653,26 +802,25 @@ export default function ProjectDetailScreen() {
                       }
                     }}
                   >
-                    <Text className="text-xs">Tarik dari Penawaran</Text>
+                    <Text className="text-xs">Ambil dari penawaran</Text>
                   </Button>
                 ) : null}
-                <Button size="sm" onPress={() => setReqModalOpen(true)}>
-                  <Plus size={14} color={colors.background} />
-                  <Text className="text-xs">Isi Kebutuhan Barang</Text>
-                </Button>
-                <Button size="sm" variant="outline" onPress={() => router.push("/purchase-requests/new" as any)}>
-                  <Text className="text-xs">Request Manual</Text>
-                </Button>
+                {requirements.length === 0 ? (
+                  <Button size="sm" onPress={() => setReqModalOpen(true)}>
+                    <Plus size={14} color={colors.background} />
+                    <Text className="text-xs">Tambah barang</Text>
+                  </Button>
+                ) : null}
                 <Button size="sm" variant="outline" onPress={() => setReturnModalOpen(true)}>
                   <RotateCcw size={14} color={colors.text} />
-                  <Text className="text-xs">Retur Sisa Barang</Text>
+                  <Text className="text-xs">Retur sisa</Text>
                 </Button>
               </View>
             }
           >
             {requirements.length === 0 ? (
               <Text className="text-muted-foreground py-4 text-center text-sm">
-                Belum ada kebutuhan barang untuk project ini. Klik &quot;Isi Kebutuhan Barang&quot; untuk menambahkan.
+                Belum ada kebutuhan barang. Tekan &quot;Tambah barang&quot; atau ambil dari penawaran.
               </Text>
             ) : (
               requirements.map((r: any) => (
@@ -681,14 +829,13 @@ export default function ProjectDetailScreen() {
                     <View className="flex-row justify-between">
                       <Text className="text-sm font-medium">{r.product?.name ?? "Barang"}</Text>
                       <Text className="text-sm font-semibold">
-                        Dibutuhkan: {r.neededQty ?? r.qty} {r.product?.unit ?? "unit"}
+                        {r.neededQty ?? r.qty} {r.product?.unit ?? "unit"}
                       </Text>
                     </View>
                     <Text className={Number(r.shortageQty) > 0 ? "text-warning text-xs mt-0.5" : "text-success text-xs mt-0.5"}>
-                      Tersedia & Di-reserve: {r.reservedQty} {r.product?.unit ?? "unit"}
                       {Number(r.shortageQty) > 0
-                        ? ` · Kekurangan: ${r.shortageQty} ${r.product?.unit ?? "unit"} (Otomatis masuk Request Procurement)`
-                        : " (Stok aman, siap pasang)"}
+                        ? `Siap ${r.reservedQty} · kurang ${r.shortageQty} ${r.product?.unit ?? "unit"} (sedang diadakan)`
+                        : "Stok siap dipakai"}
                     </Text>
                   </View>
                   <Button
@@ -700,7 +847,7 @@ export default function ProjectDetailScreen() {
                         await api("DELETE", `/projects/${project.id}/requirements/${r.id}`);
                         await loadRequirements();
                         await refreshModule("projects");
-                        toast("Kebutuhan barang & request berhasil dihapus");
+                        toast("Kebutuhan barang & permintaan berhasil dihapus");
                       } catch (e: any) {
                         toast(e?.message ?? "Gagal menghapus", "danger");
                       }
@@ -715,8 +862,8 @@ export default function ProjectDetailScreen() {
 
           {/* Panel 2: Daftar Request Barang / Pengadaan Project */}
           <Panel
-            title={`Request Barang Project (${projectRequests.length})`}
-            subtitle="Daftar pengajuan permintaan barang ke Gudang / Pengadaan terkait project ini"
+            title={`Permintaan Barang (${projectRequests.length})`}
+            subtitle="Pengajuan barang ke Gudang / Procurement untuk proyek ini"
             right={
               <Button
                 size="sm"
@@ -724,7 +871,7 @@ export default function ProjectDetailScreen() {
                 onPress={() => router.push({ pathname: "/purchase-requests/new", params: { projectId: project.id } } as any)}
               >
                 <Plus size={14} color={colors.text} />
-                <Text className="text-xs">Buat Request</Text>
+                <Text className="text-xs">Buat Permintaan</Text>
               </Button>
             }
           >
@@ -761,16 +908,16 @@ export default function ProjectDetailScreen() {
                       onPress={async () => {
                         const isDiajukan = pr.status === "Diajukan" || pr.status === "DIAJUKAN";
                         if (!isDiajukan) {
-                          toast("Request sudah berjalan tidak bisa hapus request", "danger");
+                          toast("Permintaan sudah berjalan tidak bisa hapus permintaan", "danger");
                           return;
                         }
                         try {
                           await api("DELETE", `/requests/${pr.id}`);
                           await refreshModule("purchase-requests");
                           await loadRequirements();
-                          toast("Request barang berhasil dihapus");
+                          toast("Permintaan Barang berhasil dihapus");
                         } catch (err: any) {
-                          toast(err?.message ?? "Gagal menghapus request", "danger");
+                          toast(err?.message ?? "Gagal menghapus permintaan", "danger");
                         }
                       }}
                     >
@@ -787,22 +934,24 @@ export default function ProjectDetailScreen() {
               ))
             )}
           </Panel>
-        </View>
-      )}
 
-      {/* Tab 4: Pengiriman & Surat Jalan */}
-      {activeTab === "Pengiriman" && (
-        <View className="gap-4">
           <Panel
-            title="Surat Jalan & Pengiriman Lapangan"
+            title="Pengiriman ke Lokasi"
+            subtitle="Surat jalan barang untuk proyek ini"
             right={
-              <Button size="sm" variant="outline" onPress={() => router.push("/delivery-notes/new" as any)}>
-                <Text>Buat Surat Jalan</Text>
+              <Button
+                size="sm"
+                variant="outline"
+                onPress={() =>
+                  router.push(`/delivery-notes/new?projectId=${project.id}` as any)
+                }
+              >
+                <Text className="text-xs">Buat surat jalan</Text>
               </Button>
             }
           >
             {deliveryNotes.length === 0 ? (
-              <Text className="text-muted-foreground py-4 text-center text-sm">Belum ada surat jalan untuk project ini.</Text>
+              <Text className="text-muted-foreground py-4 text-center text-sm">Belum ada surat jalan untuk proyek ini.</Text>
             ) : (
               deliveryNotes.map((dn) => (
                 <Pressable
@@ -819,13 +968,16 @@ export default function ProjectDetailScreen() {
               ))
             )}
           </Panel>
+
+          <ProjectExtras row={project} section="boq" />
         </View>
       )}
 
       {/* Tab 5: Dokumen (PRD, BAST, DO) */}
       {activeTab === "Dokumen" && (
         <View className="gap-4">
-          <Panel title="File & Lampiran Dokumen Project">
+          <ProjectExtras row={project} section="dokumen" />
+          <Panel title="File Proyek" subtitle="PRD, BAHP, BAST & DO bertanda tangan">
             <DocumentViewerList
               moduleKey="projects"
               docs={[
@@ -856,44 +1008,20 @@ export default function ProjectDetailScreen() {
       {/* Tab 6: Biaya & Pengeluaran Lapangan */}
       {activeTab === "Biaya" && (
         <View className="gap-4">
+          <ProjectWalletCard projectId={Number(project.id)} projectName={String(project.nama || "")} />
           {canViewFinancials ? (
-            <Panel
-              title="Ringkasan Margin Laba-Rugi Project"
-              right={
-                <Button size="sm" variant="outline" onPress={downloadProjectPnl} className="flex-row items-center gap-1.5">
-                  <FileSpreadsheet size={13} color={colors.success} />
-                  <Text className="text-xs">Download CSV P&L</Text>
-                </Button>
-              }
-            >
-              <View className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <View className="p-3 bg-card/60 border border-border rounded-lg">
-                  <Text className="text-xs text-muted-foreground">Pendapatan (DPP Invoice)</Text>
-                  <Text className="text-base font-bold mt-1 text-foreground">{rupiah(revenue)}</Text>
-                  <Text className="text-[10px] text-muted-foreground mt-0.5">{projectInvoices.length} invoice</Text>
-                </View>
-                <View className="p-3 bg-card/60 border border-border rounded-lg">
-                  <Text className="text-xs text-muted-foreground">Biaya PO Supplier</Text>
-                  <Text className="text-base font-bold mt-1 text-danger">{rupiah(poCost)}</Text>
-                  <Text className="text-[10px] text-muted-foreground mt-0.5">{projectPos.length} purchase order</Text>
-                </View>
-                <View className="p-3 bg-card/60 border border-border rounded-lg">
-                  <Text className="text-xs text-muted-foreground">Operasional & Reimburse</Text>
-                  <Text className="text-base font-bold mt-1 text-amber-500">{rupiah(expenseCost)}</Text>
-                  <Text className="text-[10px] text-muted-foreground mt-0.5">{expenses.length} pengeluaran</Text>
-                </View>
-                <View className="p-3 bg-card/60 border border-border rounded-lg">
-                  <Text className="text-xs text-muted-foreground">Laba Bersih ({marginPct}%)</Text>
-                  <Text className={`text-base font-bold mt-1 ${netProfit >= 0 ? "text-success" : "text-danger"}`}>{rupiah(netProfit)}</Text>
-                  <Text className="text-[10px] text-muted-foreground mt-0.5">Total Beban: {rupiah(totalCost)}</Text>
-                </View>
-              </View>
-            </Panel>
+            <View className="gap-2">
+              <Button size="sm" variant="outline" onPress={downloadProjectPnl} className="self-end flex-row items-center gap-1.5">
+                <FileSpreadsheet size={13} color={colors.success} />
+                <Text className="text-xs">Unduh laba-rugi (CSV)</Text>
+              </Button>
+              <ProjectExtras row={project} section="biaya" />
+            </View>
           ) : null}
 
           <Panel
-            title="Biaya Operasional & Reimbursement Project"
-            subtitle="Tracking pengeluaran terhubung, pemisahan dana perusahaan vs talangan pribadi"
+            title="Pengeluaran"
+            subtitle={expenses.length ? `Total ${rupiah(expenseCost)}` : "Biaya operasional proyek (bensin, makan, material kecil, dll.)"}
             right={
               <Button
                 size="sm"
@@ -906,32 +1034,19 @@ export default function ProjectDetailScreen() {
                 className="gap-1.5"
               >
                 <Plus size={14} color={colors.background} />
-                <Text className="text-xs font-semibold">+ Catat Biaya Project</Text>
+                <Text className="text-xs font-semibold">Catat biaya</Text>
               </Button>
             }
           >
             <View className="gap-4">
-              <View className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                <View className="p-3 rounded-lg bg-card/60 border border-border">
-                  <Text className="text-xs text-muted-foreground">Total Pengeluaran</Text>
-                  <Text className="text-base font-bold mt-1 text-primary">{rupiah(expenseCost)}</Text>
-                </View>
-                <View className="p-3 rounded-lg bg-card/60 border border-border">
-                  <Text className="text-xs text-muted-foreground">Dana Perusahaan</Text>
-                  <Text className="text-base font-bold mt-1">{rupiah(companyExpenseCost)}</Text>
-                </View>
-                <View className="p-3 rounded-lg bg-card/60 border border-border">
-                  <Text className="text-xs text-muted-foreground">Talangan Pribadi (Klaim)</Text>
-                  <Text className="text-base font-bold mt-1 text-amber-500">{rupiah(personalExpenseCost)}</Text>
-                </View>
-              </View>
 
               {expenses.length === 0 ? (
-                <Text className="text-muted-foreground py-4 text-center text-sm">Belum ada pengeluaran yang dicatat untuk project ini.</Text>
+                <Text className="text-muted-foreground py-4 text-center text-sm">Belum ada pengeluaran yang dicatat untuk proyek ini.</Text>
               ) : (
                 <View className="divide-y divide-border border border-border rounded-lg overflow-hidden">
                   {expenses.map((e) => {
                     const isTalangan = e.fundingSource === "TALANGAN_PRIBADI" || e.sumberDana?.includes("Talangan");
+                    const isKas = e.fundingSource === "UANG_JALAN";
                     return (
                       <View key={e.id} className="p-3 flex-row items-center justify-between bg-card/30">
                         <View className="flex-1 pr-2">
@@ -940,18 +1055,16 @@ export default function ProjectDetailScreen() {
                             <StatusBadge status={e.status} />
                             <View
                               className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                                isTalangan
-                                  ? "bg-amber-500/15 text-amber-500"
-                                  : "bg-blue-500/15 text-blue-500"
+                                isKas ? "bg-primary/15 text-primary" : isTalangan ? "bg-amber-500/15 text-amber-500" : "bg-blue-500/15 text-blue-500"
                               }`}
                             >
                               <Text className="text-[10px]">
-                                {isTalangan ? "Talangan Pribadi" : "Dana Kantor"}
+                                {isKas || e.fundingSource === "PETTY_CASH" ? "Petty cash" : isTalangan ? "Uang sendiri" : "Dana kantor"}
                               </Text>
                             </View>
                           </View>
                           <Text className="text-xs text-muted-foreground mt-1">
-                            {tanggal(e.tanggal || e.date)} • Pelapor: {e.pelapor || "Karyawan"} • Kategori: {e.kategori || "-"}
+                            {tanggal(e.tanggal || e.date)} · {e.pelapor || "Karyawan"}{e.kategori ? ` · ${e.kategori}` : ""}
                           </Text>
                         </View>
                         <Text className="text-sm font-bold text-foreground">{rupiah(e.nominal || e.amount || 0)}</Text>
@@ -967,7 +1080,7 @@ export default function ProjectDetailScreen() {
 
       {/* Tab 7: Riwayat Timeline */}
       {activeTab === "Riwayat" && (
-        <Panel title="Riwayat Aktivitas Project">
+        <Panel title="Riwayat Aktivitas Proyek">
           <Timeline items={history("projects", project.id)} />
         </Panel>
       )}
@@ -975,100 +1088,87 @@ export default function ProjectDetailScreen() {
       {/* Dialogs & Modals */}
       <CreateTaskDialog
         open={taskModalOpen}
-        onOpenChange={setTaskModalOpen}
+        onOpenChange={(v) => {
+          setTaskModalOpen(v);
+          if (!v) void loadProjectDetail();
+        }}
         projectId={project.id}
         projectName={project.nama || project.name}
         existingTasks={tasks}
       />
 
-      <FormDialog
+      <Dialog
         open={reqModalOpen}
-        onOpenChange={setReqModalOpen}
-        title="Tambah Kebutuhan Barang / BOQ Project"
-        fields={[
-          {
-            key: "source",
-            label: "Sumber Item",
-            type: "select",
-            options: ["Dari Stok / Inventory", "Item Kustom Non-Inventory (Beli Luar)"],
-            defaultValue: "Dari Stok / Inventory",
-          },
-          {
-            key: "produk",
-            label: "Pilih Barang dari Stok (Jika dari Stok)",
-            type: "select",
-            options: ["-", ...(data.products ?? []).map((p) => String(p.nama || p.name)).filter(Boolean)],
-          },
-          {
-            key: "customName",
-            label: "Nama Item Kustom (Contoh: Pipa PVC Pelindung Kabel)",
-            type: "text",
-            placeholder: "Ketik jika item kustom / non-inventory...",
-          },
-          {
-            key: "customPrice",
-            label: "Estimasi Harga Satuan Rp (Untuk Item Kustom)",
-            type: "number",
-            placeholder: "Contoh: 25000",
-          },
-          {
-            key: "customUnit",
-            label: "Satuan Item Kustom (Opsional)",
-            type: "text",
-            placeholder: "Contoh: batang, meter, roll, pcs",
-            defaultValue: "pcs",
-          },
-          { key: "qty", label: "Jumlah yang Dibutuhkan", type: "number", required: true, placeholder: "Contoh: 4" },
-        ]}
-        submitLabel="Simpan ke BOQ"
-        onSubmit={async (v) => {
-          const isCustom =
-            v.source === "Item Kustom Non-Inventory (Beli Luar)" ||
-            ((!v.produk || v.produk === "-") && !!v.customName);
-          const qty = Math.max(1, Math.round(Number(v.qty) || 1));
-
-          if (isCustom) {
-            const name = String(v.customName || "").trim();
-            if (!name) {
-              toast("Nama item kustom wajib diisi", "danger");
-              return;
-            }
-            try {
-              const res = await api<any>("POST", `/projects/${project.id}/requirements`, {
-                name,
-                unit: String(v.customUnit || "pcs").trim(),
-                price: Number(String(v.customPrice || "0").replace(/\D/g, "")) || 0,
-                qty,
-              });
-              await loadRequirements();
-              toast(`Item kustom "${name}" dicatat ke BOQ & otomatis masuk antrean Request Procurement`);
-            } catch (e: any) {
-              toast(e?.message ?? "Gagal menyimpan item kustom", "danger");
-            }
-            return;
-          }
-
-          const prod = (data.products ?? []).find((p) => (p.nama || p.name) === v.produk);
-          if (!prod) {
-            toast("Pilih barang dari stok atau isi nama item kustom", "danger");
-            return;
-          }
-          try {
-            const res = await api<any>("POST", `/projects/${project.id}/requirements`, {
-              productId: Number(prod.id),
-              qty,
-            });
-            await loadRequirements();
-            toast(
-              res?.purchaseRequestCreated
-                ? "Stok tersedia di-reserve & kekurangan otomatis dibuatkan Request ke Procurement"
-                : "Kebutuhan barang dicatat & stok di-reserve",
-            );
-          } catch (e: any) {
-            toast(e?.message ?? "Gagal menyimpan kebutuhan barang", "danger");
+        onOpenChange={(open) => {
+          setReqModalOpen(open);
+          if (!open) {
+            setReqProduct(null);
+            setReqQty("1");
           }
         }}
-      />
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Tambah Kebutuhan Barang / BOQ Proyek</DialogTitle>
+          </DialogHeader>
+          <View className="gap-4 py-1">
+            <FormField label="Barang dari Stok / Inventory" required>
+              <ProductSelect
+                value={reqProduct ? String(reqProduct.nama || reqProduct.name || "") : ""}
+                productId={reqProduct?.id ?? null}
+                filterNonService
+                placeholder="Pilih barang dari tabel stok / inventory..."
+                onChange={(selected) => setReqProduct(selected)}
+              />
+            </FormField>
+            <FormField label="Jumlah yang Dibutuhkan" required>
+              <Input
+                value={reqQty}
+                onChangeText={(t) => setReqQty(t.replace(/\D/g, ""))}
+                keyboardType="numeric"
+                placeholder="Contoh: 4"
+              />
+            </FormField>
+          </View>
+          <DialogFooter>
+            <Button variant="outline" onPress={() => setReqModalOpen(false)} disabled={reqSaving}>
+              <Text>Batal</Text>
+            </Button>
+            <Button
+              disabled={reqSaving}
+              onPress={async () => {
+                if (!reqProduct?.id) {
+                  toast("Pilih barang dari daftar stok / inventory", "danger");
+                  return;
+                }
+                const qty = Math.max(1, Math.round(Number(reqQty) || 1));
+                setReqSaving(true);
+                try {
+                  const res = await api<any>("POST", `/projects/${project.id}/requirements`, {
+                    productId: Number(reqProduct.id),
+                    qty,
+                  });
+                  await loadRequirements();
+                  setReqModalOpen(false);
+                  setReqProduct(null);
+                  setReqQty("1");
+                  toast(
+                    res?.purchaseRequestCreated
+                      ? "Stok tersedia di-reserve & kekurangan otomatis dibuatkan Permintaan ke Procurement"
+                      : "Kebutuhan barang dicatat & stok di-reserve",
+                  );
+                } catch (e: any) {
+                  toast(e?.message ?? "Gagal menyimpan kebutuhan barang", "danger");
+                } finally {
+                  setReqSaving(false);
+                }
+              }}
+            >
+              <Text>{reqSaving ? "Menyimpan..." : "Simpan ke BOQ"}</Text>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <FormDialog
         open={returnModalOpen}
@@ -1134,11 +1234,11 @@ export default function ProjectDetailScreen() {
         open={editProjectOpen}
         onOpenChange={setEditProjectOpen}
         def={MODULES.projects}
-        title="Ubah Project"
+        title="Ubah Proyek"
         fields={[
           ...(MODULES.projects?.createFields || []),
           { key: "progres", label: "Progres Pekerjaan (%)", type: "number", placeholder: "Contoh: 100" },
-          { key: "status", label: "Status Project", type: "select", options: ["Berjalan", "Terlambat", "Selesai", "Ditunda"] },
+          { key: "status", label: "Status Proyek", type: "select", options: ["Berjalan", "Terlambat", "Selesai", "Ditunda"] },
         ]}
         initialRow={{
           ...project,
@@ -1146,14 +1246,19 @@ export default function ProjectDetailScreen() {
         }}
         mode="edit"
         submitLabel="Simpan Perubahan"
-        onSubmit={(patch) => patchRow("projects", project.id, patch)}
+        onSubmit={async (patch) => {
+          await patchRow("projects", project.id, patch);
+          // Perbarui remoteDetail langsung agar perubahan (tim pelaksana, PM, jadwal, dll.) segera tampil
+          setRemoteDetail((prev) => (prev ? { ...prev, ...patch } : prev));
+          await loadProjectDetail();
+        }}
       />
 
       <ConfirmDialog
         open={deleteProjectOpen}
         onOpenChange={setDeleteProjectOpen}
-        title="Hapus project ini?"
-        description="Project yang dihapus tidak dapat dikembalikan."
+        title="Hapus proyek ini?"
+        description="Proyek yang dihapus tidak dapat dikembalikan."
         confirmLabel="Ya, hapus"
         destructive
         onConfirm={() => {

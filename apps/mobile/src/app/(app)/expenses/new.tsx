@@ -6,12 +6,20 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Text } from "@/components/ui/text";
-import { PageHeader, Panel, FormField } from "@/components/taska/basics";
-import { DatePicker, SearchableSelect } from "@/components/taska/dialogs";
-import { FileUploader, type FileUploaderHandle } from "@/components/taska/file-uploader";
+import { PageHeader, Panel, FormField } from "@/components/akuntra/basics";
+import {
+  DatePicker,
+  SearchableSelect,
+  ProjectSelect,
+  SurveySelect,
+  PocSelect,
+  VisitSelect,
+  MaintenanceSelect,
+} from "@/components/akuntra/dialogs";
+import { FileUploader, type FileUploaderHandle } from "@/components/akuntra/file-uploader";
 import { useApp } from "@/store/app-store";
 import { BOS_THRESHOLD, colors } from "@/tokens";
-import { rupiah } from "@/lib/format";
+import { formatThousands, rupiah } from "@/lib/format";
 
 const DEFAULT_KATEGORI_LIST = [
   "Bensin",
@@ -44,6 +52,9 @@ export default function NewExpenseScreen() {
     visitId?: string;
     visitReportId?: string;
     visit?: string;
+    maintenanceId?: string;
+    maintenanceReportId?: string;
+    maintenance?: string;
   }>();
 
   const [tanggalNota, setTanggalNota] = React.useState(new Date().toISOString().slice(0, 10));
@@ -88,15 +99,27 @@ export default function NewExpenseScreen() {
     return "-";
   }, [params.visit, params.visitId, params.visitReportId, data]);
 
+  const defaultMaintenance = React.useMemo(() => {
+    const mId = params.maintenanceId || params.maintenanceReportId;
+    if (params.maintenance) return String(params.maintenance);
+    if (mId) {
+      const match = ((data as any)["maintenance-reports"] ?? []).find((m: any) => String(m.id) === String(mId));
+      return match ? `MTN ${match.nomor || match.number} - ${match.judul || match.title}` : "-";
+    }
+    return "-";
+  }, [params.maintenance, params.maintenanceId, params.maintenanceReportId, data]);
+
   const [customProject, setCustomProject] = React.useState<string | null>(null);
   const [customSurvey, setCustomSurvey] = React.useState<string | null>(null);
   const [customPoc, setCustomPoc] = React.useState<string | null>(null);
   const [customVisit, setCustomVisit] = React.useState<string | null>(null);
+  const [customMaintenance, setCustomMaintenance] = React.useState<string | null>(null);
 
   const selectedProject = customProject ?? defaultProject;
   const selectedSurvey = customSurvey ?? defaultSurvey;
   const selectedPoc = customPoc ?? defaultPoc;
   const selectedVisit = customVisit ?? defaultVisit;
+  const selectedMaintenance = customMaintenance ?? defaultMaintenance;
 
   const [sumberDana, setSumberDana] = React.useState<"Dana Perusahaan" | "Talangan Pribadi (Reimbursement)">("Dana Perusahaan");
   const [alasan, setAlasan] = React.useState("");
@@ -188,6 +211,19 @@ export default function NewExpenseScreen() {
           ? Number(vId)
           : undefined;
 
+    const maintenanceList = ((data as any)["maintenance-reports"] ?? []);
+    const mId = params.maintenanceId || params.maintenanceReportId;
+    const foundMaintenance = maintenanceList.find((m: any) => {
+      const opt = `MTN ${m.nomor || m.number} - ${m.judul || m.title}`;
+      return opt === selectedMaintenance || (mId && String(m.id) === String(mId));
+    });
+    const resolvedMaintenanceReportId =
+      foundMaintenance?.id != null
+        ? Number(foundMaintenance.id)
+        : mId
+          ? Number(mId)
+          : undefined;
+
     const isTalangan = sumberDana === "Talangan Pribadi (Reimbursement)";
     const fundingSource = isTalangan ? "TALANGAN_PRIBADI" : "PERUSAHAAN";
     const reimbursementStatus = isTalangan ? "SUBMITTED" : null;
@@ -205,6 +241,8 @@ export default function NewExpenseScreen() {
       pocReportId: resolvedPocReportId,
       visitReport: selectedVisit,
       visitReportId: resolvedVisitReportId,
+      maintenanceReport: selectedMaintenance,
+      maintenanceReportId: resolvedMaintenanceReportId,
       fundingSource,
       sumberDana,
       reimbursementStatus,
@@ -239,10 +277,10 @@ export default function NewExpenseScreen() {
 
           <FormField label="Nominal Pengeluaran (Rp)" required>
             <Input
-              value={nominal ? rupiah(numNominal) : ""}
+              value={formatThousands(nominal)}
               onChangeText={(v) => setNominal(v.replace(/\D/g, ""))}
               keyboardType="numeric"
-              placeholder="Contoh: 150000"
+              placeholder="Contoh: 150.000"
             />
           </FormField>
 
@@ -273,39 +311,63 @@ export default function NewExpenseScreen() {
             />
           </FormField>
 
-          <FormField label="Terkait Project (Opsional)">
-            <SearchableSelect
+          <FormField label="Terkait Proyek (Opsional)">
+            <ProjectSelect
               value={selectedProject}
-              onChange={setCustomProject}
-              options={["-", ...data.projects.map((p) => p.nama)]}
-              placeholder="Pilih project jika ada"
+              projectId={params.projectId}
+              allowClear={true}
+              placeholder="Pilih proyek jika ada..."
+              onChange={(proj) => {
+                setCustomProject(proj ? proj.nama : "-");
+              }}
             />
           </FormField>
 
           <FormField label="Terkait Survey (Opsional)">
-            <SearchableSelect
+            <SurveySelect
               value={selectedSurvey}
-              onChange={setCustomSurvey}
-              options={surveyOptions}
-              placeholder="Pilih survey jika ada"
+              surveyId={params.surveyId}
+              allowClear={true}
+              placeholder="Pilih survey jika ada..."
+              onChange={(s) => {
+                setCustomSurvey(s ? `Survey #${s.id} - ${s.lead || s.customer || s.lokasi || "Survey"}` : "-");
+              }}
             />
           </FormField>
 
           <FormField label="Terkait Kegiatan POC / Demo (Opsional)">
-            <SearchableSelect
+            <PocSelect
               value={selectedPoc}
-              onChange={setCustomPoc}
-              options={pocOptions}
-              placeholder="Pilih kegiatan POC jika ada"
+              pocId={params.pocId || params.pocReportId}
+              allowClear={true}
+              placeholder="Pilih kegiatan POC jika ada..."
+              onChange={(p) => {
+                setCustomPoc(p ? `POC ${p.nomor || p.number} - ${p.judul || p.title}` : "-");
+              }}
             />
           </FormField>
 
           <FormField label="Terkait Kunjungan / Offline Meeting (Opsional)">
-            <SearchableSelect
+            <VisitSelect
               value={selectedVisit}
-              onChange={setCustomVisit}
-              options={visitOptions}
-              placeholder="Pilih aktivitas kunjungan jika ada"
+              visitId={params.visitId || params.visitReportId}
+              allowClear={true}
+              placeholder="Pilih aktivitas kunjungan jika ada..."
+              onChange={(v) => {
+                setCustomVisit(v ? `VISIT ${v.nomor || v.number} - ${v.judul || v.title}` : "-");
+              }}
+            />
+          </FormField>
+
+          <FormField label="Terkait Laporan Maintenance (Opsional)">
+            <MaintenanceSelect
+              value={selectedMaintenance}
+              maintenanceId={params.maintenanceId || params.maintenanceReportId}
+              allowClear={true}
+              placeholder="Pilih laporan maintenance jika ada..."
+              onChange={(m) => {
+                setCustomMaintenance(m ? `MTN ${m.nomor || m.number} - ${m.judul || m.title}` : "-");
+              }}
             />
           </FormField>
 

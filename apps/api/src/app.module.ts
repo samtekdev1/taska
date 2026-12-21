@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
+import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
 import { AppController } from "./app.controller.js";
 import { AppService } from "./app.service.js";
 import { PrismaModule } from "./prisma/prisma.module.js";
@@ -25,9 +26,21 @@ import { ImportsModule } from "./imports/imports.module.js";
 import { DocumentationModule } from "./documentation/documentation.module.js";
 import { PocModule } from "./poc/poc.module.js";
 import { VisitsModule } from "./visits/visits.module.js";
+import { MaintenanceModule } from "./maintenance/maintenance.module.js";
+import { FixedAssetsModule } from "./fixed-assets/fixed-assets.module.js";
+import { SubscriptionsModule } from "./subscriptions/subscriptions.module.js";
+import { ContractsModule } from "./contracts/contracts.module.js";
+import { FileManagementModule } from "./file-management/file-management.module.js";
+import { DriveModule } from "./drive/drive.module.js";
 import { CalendarModule } from "./calendar/calendar.module.js";
 import { WhatsappModule } from "./whatsapp/whatsapp.module.js";
 import { HrModule } from "./hr/hr.module.js";
+import { AccountingModule } from "./accounting/accounting.module.js";
+import { AiAgentModule } from "./ai-agent/ai-agent.module.js";
+import { LetterheadModule } from "./common/letterhead/letterhead.module.js";
+import { DocumentGeneratorModule } from "./common/documents/document-generator.module.js";
+import { EntitlementsModule } from "./entitlements/entitlements.module.js";
+import { EntitlementsGuard } from "./entitlements/entitlements.guard.js";
 import { JwtAuthGuard } from "./common/guards/jwt-auth.guard.js";
 import { PermissionsGuard } from "./common/guards/permissions.guard.js";
 import { TransformInterceptor } from "./common/interceptors/transform.interceptor.js";
@@ -36,14 +49,22 @@ import { AllExceptionsFilter } from "./common/filters/all-exceptions.filter.js";
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: false }),
+    ConfigModule.forRoot({
+      isGlobal: true,
+      ignoreEnvFile: false,
+      envFilePath: process.env.ENV_FILE ? [process.env.ENV_FILE, ".env"] : [".env"],
+    }),
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 1000 }]),
     PrismaModule,
+    EntitlementsModule,
     AuditModule,
     SettingsModule,
     DocumentNumberModule,
     AuthModule,
     UsersModule,
     UploadModule,
+    LetterheadModule,
+    DocumentGeneratorModule,
     NotificationsModule,
     ApprovalsModule,
     MasterModule,
@@ -59,14 +80,24 @@ import { AllExceptionsFilter } from "./common/filters/all-exceptions.filter.js";
     DocumentationModule,
     PocModule,
     VisitsModule,
+    MaintenanceModule,
+    FixedAssetsModule,
+    SubscriptionsModule,
+    ContractsModule,
+    FileManagementModule,
+    DriveModule,
     CalendarModule,
     WhatsappModule,
     HrModule,
+    AccountingModule,
+    AiAgentModule,
   ],
   controllers: [AppController],
   providers: [
     AppService,
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: EntitlementsGuard },
     { provide: APP_GUARD, useClass: PermissionsGuard },
     { provide: APP_INTERCEPTOR, useClass: TransformInterceptor },
     { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },

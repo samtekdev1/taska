@@ -56,6 +56,10 @@ export class RequestItemDto {
 
   @IsOptional() @IsString()
   serials?: string;
+
+  /** Barang pakai-habis proyek (pengganti awalan "[PAKAI_HABIS]" di nama). */
+  @IsOptional() @IsBoolean()
+  isConsumable?: boolean;
 }
 
 export class RequestDto {
@@ -75,11 +79,26 @@ export class RequestDto {
   @IsIn(["PROJECT", "STOK", "INTERNAL", "LAINNYA"])
   costType?: "PROJECT" | "STOK" | "INTERNAL" | "LAINNYA";
 
-  @IsOptional() @IsString()
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === "string" ? value.trim().toUpperCase() : value))
+  @IsIn(["SUPPLIER", "RETAIL", "GUDANG"])
   procurementSource?: string;
 
-  @IsOptional() @IsString()
+  /** KAS | UTANG (TUNAI/CASH dianggap KAS). */
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === "string" ? (/KAS|TUNAI|CASH/i.test(value) ? "KAS" : "UTANG") : value))
+  @IsIn(["KAS", "UTANG"])
   paymentMethod?: string;
+
+  /** Mode PPN harga barang (pengganti tag "[PPN:x]" di catatan). */
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === "string" ? value.trim().toLowerCase() : value))
+  @IsIn(["none", "exclude", "include"])
+  ppnMode?: string;
+
+  /** Semua barang pakai-habis proyek (pengganti tag "[ALL_CONSUMABLES]"). */
+  @IsOptional() @IsBoolean()
+  isProjectConsumable?: boolean;
 
   @IsOptional() @IsDateString()
   dueDate?: string;
@@ -117,6 +136,9 @@ export class RequestDto {
   @IsOptional() @IsInt()
   evidenceFileId?: number;
 
+  @IsOptional() @IsNumber()
+  estimatedCost?: number;
+
   @IsOptional() @Type(() => Number) @IsInt()
   doFileId?: number;
 
@@ -140,8 +162,15 @@ export class RequestDto {
 }
 
 export class RequestStatusDto {
-  @Transform(({ value }) => typeof value === "string" ? value.trim().toUpperCase().replace(/[\s\-]/g, "_") : value)
-  @IsIn(["DIAJUKAN", "CEK_STOK", "DISETUJUI", "DIBAYAR", "DITOLAK", "PO_DIBUAT", "DIKIRIM", "DITERIMA", "DIBATALKAN"])
+  @Transform(({ value }) => {
+    if (typeof value === "string") {
+      const v = value.trim().toUpperCase().replace(/[\s\-]/g, "_");
+      if (v === "LUNAS") return "DIBAYAR";
+      return v;
+    }
+    return value;
+  })
+  @IsIn(["DIAJUKAN", "CEK_STOK", "DISETUJUI", "DIBAYAR", "LUNAS", "DITOLAK", "PO_DIBUAT", "DIKIRIM", "DITERIMA", "DIBATALKAN"])
   status!: string;
 
   @IsOptional() @IsString()
@@ -158,6 +187,26 @@ export class RequestStatusDto {
 
   @IsOptional() @IsString()
   fundingSource?: string;
+
+  @IsOptional() @IsString()
+  paymentAccountCode?: string;
+}
+
+export class UpdateRequestPaymentDto {
+  @IsOptional() @IsString()
+  paymentAccountCode?: string;
+
+  @IsOptional() @Type(() => Number) @IsInt()
+  paymentProofFileId?: number;
+
+  @IsOptional() @Type(() => Number) @IsNumber({}, { message: "Nominal pembayaran harus berupa angka" }) @Min(1, { message: "Nominal pembayaran harus lebih dari 0" })
+  amount?: number;
+
+  @IsOptional() @IsDateString({}, { message: "Format tanggal pembayaran tidak valid" })
+  paymentDate?: string;
+
+  @IsOptional() @IsString()
+  note?: string;
 }
 
 export class PoListQuery extends PageQuery {
@@ -207,11 +256,29 @@ export class PoItemDto {
   @IsOptional() @IsBoolean()
   hasSerial?: boolean;
 
+  @IsOptional() @IsBoolean()
+  isNonInventory?: boolean;
+
+  @IsOptional() @IsString()
+  itemType?: string;
+
+  @IsOptional() @IsString()
+  pphMode?: string;
+
+  @IsOptional() @IsNumber()
+  pph?: number;
+
   @IsInt() @Min(1)
   qty!: number;
 
   @IsNumber() @Min(0)
   price!: number;
+
+  @IsOptional() @IsNumber() @Min(0)
+  diskon?: number;
+
+  @IsOptional() @IsNumber() @Min(0)
+  diskonPct?: number;
 }
 
 export class PoDto {
@@ -243,6 +310,24 @@ export class PoDto {
 
   @IsOptional() @IsNumber() @Min(0)
   total?: number;
+
+  @IsOptional() @IsString()
+  ppnMode?: string;
+
+  @IsOptional() @IsNumber() @Min(0)
+  ppn?: number;
+
+  @IsOptional() @IsNumber() @Min(0)
+  dpp?: number;
+
+  @IsOptional() @IsString()
+  pphMode?: string;
+
+  @IsOptional() @IsString()
+  tipePph?: string;
+
+  @IsOptional() @IsNumber() @Min(0)
+  pph?: number;
 
   @IsOptional() @IsString()
   status?: string;

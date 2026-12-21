@@ -1,8 +1,8 @@
 import React from "react";
 import { View } from "react-native";
 import { Text } from "@/components/ui/text";
-import { FormField } from "@/components/taska/basics";
-import { SearchableSelect, DatePicker } from "@/components/taska/dialogs";
+import { FormField } from "@/components/akuntra/basics";
+import { SearchableSelect, DatePicker, UserSelect } from "@/components/akuntra/dialogs";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
@@ -52,30 +52,28 @@ export function ManualAttendanceDialog({
 }: ManualAttendanceDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-xl md:max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
+      <DialogContent className="w-[96vw] max-w-xl md:max-w-2xl max-h-[90vh] p-4 sm:p-6 overflow-y-auto">
+        <DialogHeader className="pr-8">
           <DialogTitle>Catat Presensi Karyawan</DialogTitle>
         </DialogHeader>
 
         <View className="gap-3.5 py-2">
-          {/* Dropdown Select Karyawan */}
-          <FormField label="Pilih Karyawan" required hint="Pilih nama karyawan dari daftar staf">
-            <SearchableSelect
+          {/* Tabel Select Karyawan */}
+          <FormField label="Pilih Karyawan" required hint="Pilih nama karyawan dari tabel daftar staf">
+            <UserSelect
               value={manualUserLabel}
-              onChange={(val) => {
-                setManualUserLabel(val);
-                const matched = userOptions.find(
-                  (u) => `${u.id} - ${u.name} (${u.role || u.email || "Karyawan"})` === val
-                );
-                if (matched) {
-                  setManualUserId(String(matched.id));
+              userId={manualUserLabel ? manualUserLabel.split(" - ")[0] : undefined}
+              onChange={(u) => {
+                if (u) {
+                  setManualUserId(String(u.id));
+                  setManualUserLabel(`${u.id} - ${u.name || u.nama} (${u.roleLabel || u.role || "Karyawan"})`);
                 } else {
-                  const id = val.split(" - ")[0] ?? "";
-                  setManualUserId(id);
+                  setManualUserId("");
+                  setManualUserLabel("");
                 }
               }}
-              options={employeeSelectOptions}
-              placeholder="Cari & pilih karyawan..."
+              placeholder="Cari & pilih karyawan dari tabel staf..."
+              title="Pilih Karyawan Presensi"
             />
           </FormField>
 

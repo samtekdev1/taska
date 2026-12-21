@@ -3,8 +3,8 @@ import type { Notif } from "@/constants/modules";
 import { normalizeNotifHref } from "@/services/adapters";
 import { apiOrigin, getAccess } from "@/services/api";
 
-const CHANNEL_ID = "taska-realtime";
-const TITLE = "Taska Mini ERP";
+const CHANNEL_ID = "akuntra-realtime";
+const TITLE = "Akuntra Mini ERP";
 
 let permission: NotificationPermission | null = null;
 let nativeReady = false;
@@ -265,7 +265,7 @@ export async function ensureNotifPermission(): Promise<boolean> {
   try {
     if (Platform.OS === "android") {
       await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
-        name: "Notifikasi Taska",
+        name: "Notifikasi Akuntra",
         importance: Notifications.AndroidImportance.MAX,
         vibrationPattern: [0, 250, 250, 250],
         lightColor: "#FF231F7C",
@@ -282,7 +282,9 @@ export async function ensureNotifPermission(): Promise<boolean> {
   }
 }
 
-/** Pasang listener saat user mengetuk banner notifikasi di iOS/Android untuk navigasi ke halaman terkait. */
+let lastHandledNotifResponseId: string | null = null;
+
+/** Pasang listener saat user mengetuk banner notifikasi di iOS/Android (termasuk saat app dibuka dari kondisi tertutup). */
 export async function subscribeNotificationTap(onNavigate: (href: string) => void): Promise<() => void> {
   if (Platform.OS === "web") {
     initWebNotificationRuntime(onNavigate);
@@ -291,12 +293,25 @@ export async function subscribeNotificationTap(onNavigate: (href: string) => voi
   if (Platform.OS !== "ios" && Platform.OS !== "android") return () => {};
   const Notifications = await ensureNativeHandler();
   if (!Notifications) return () => {};
-  const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+
+  const handleResponse = (response: any) => {
+    const id = response?.notification?.request?.identifier ?? null;
+    if (id && id === lastHandledNotifResponseId) return;
     const rawHref = response?.notification?.request?.content?.data?.href;
     if (typeof rawHref === "string" && rawHref.trim()) {
+      if (id) lastHandledNotifResponseId = id;
       onNavigate(normalizeNotifHref(rawHref));
     }
-  });
+  };
+
+  // Tangani cold-start: user mengetuk notifikasi push saat aplikasi sedang tertutup total
+  void Notifications.getLastNotificationResponseAsync()
+    .then((last) => {
+      if (last) handleResponse(last);
+    })
+    .catch(() => {});
+
+  const sub = Notifications.addNotificationResponseReceivedListener(handleResponse);
   return () => sub.remove();
 }
 
@@ -318,7 +333,7 @@ export async function showSystemNotification(opts: {
   const title = opts.title ?? (opts.notif ? JENIS_LABEL[opts.notif.jenis] : TITLE);
   const body = opts.body ?? opts.notif?.teks ?? "";
   const href = normalizeNotifHref(opts.href ?? opts.notif?.href ?? "");
-  const tag = opts.tag ?? (opts.notif?.id ? `taska-notif-${opts.notif.id}` : `taska-${Date.now()}`);
+  const tag = opts.tag ?? (opts.notif?.id ? `akuntra-notif-${opts.notif.id}` : `akuntra-${Date.now()}`);
 
   if (Platform.OS === "web") {
     if (opts.notif?.id) markServiceWorkerSeen(opts.notif.id);
@@ -382,4 +397,67 @@ export async function showSystemNotification(opts: {
       });
     } catch {}
   }
+}
+
+let registeredExpoPushToken: string | null = null;
+let pushRegisterWarned = false;
+
+/**
+ * Daftarkan Expo Push Token perangkat (Android/iOS) ke server agar notifikasi tetap masuk saat app ditutup.
+ * Aman di APK lama yang belum memiliki konfigurasi Firebase/FCM: gagal secara halus tanpa mengganggu app.
+ */
+export async function registerExpoPushToken(): Promise<string | null> {
+  if (Platform.OS === "web") return null;
+  try {
+    const Notifications = await ensureNativeHandler();
+    if (!Notifications) return null;
+    const granted = await ensureNotifPermission();
+    if (!granted) return null;
+
+    const Constants = await import("expo-constants");
+    const Device = await import("expo-device");
+    if (!Device.isDevice) return null;
+
+    const projectId =
+      (Constants.default.expoConfig?.extra as any)?.eas?.projectId ??
+      (Constants.default.easConfig as any)?.projectId ??
+      "8a46c3c2-8f79-46d2-90da-04192e7d80a6";
+
+    const tokenRes = await Notifications.getExpoPushTokenAsync({ projectId });
+    const token = tokenRes?.data?.trim();
+    if (!token) return null;
+
+    if (registeredExpoPushToken !== token) {
+      const { api } = await import("@/services/api");
+      await api.post("/notifications/push-token", {
+        token,
+        platform: Platform.OS,
+        deviceName: Device.modelName || Device.deviceName || undefined,
+      });
+      registeredExpoPushToken = token;
+      pushRegisterWarned = false;
+    }
+    return token;
+  } catch (err) {
+    if (!pushRegisterWarned) {
+      pushRegisterWarned = true;
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      console.warn(
+        "[Akuntra Push] Gagal mendaftarkan Expo Push Token (normal bila FCM/google-services.json belum disetup):",
+        msg,
+      );
+    }
+    return null;
+  }
+}
+
+/** Cabut Expo Push Token perangkat saat logout agar akun lain tidak menerima notifikasi akun sebelumnya. */
+export async function unregisterExpoPushToken(): Promise<void> {
+  if (Platform.OS === "web" || !registeredExpoPushToken) return;
+  const token = registeredExpoPushToken;
+  registeredExpoPushToken = null;
+  try {
+    const { api } = await import("@/services/api");
+    await api("DELETE", "/notifications/push-token", { token });
+  } catch {}
 }
